@@ -1,0 +1,30 @@
+[
+  {
+    "id": "daily-brief",
+    "title": "Morning unread brief",
+    "subtitle": "Catch up on your day in one minute.",
+    "tool": "get_daily_brief",
+    "prompt": "Use GramCrew's get_daily_brief to catch me up on my connected Telegram chats from the last 24 hours. Group by chat, lead with anything that needs a reply from me, list decisions and deadlines, and keep it under 200 words."
+  },
+  {
+    "id": "search-across",
+    "title": "Search across chats",
+    "subtitle": "Prices, links, files, who said what.",
+    "tool": "search_messages",
+    "prompt": "Use GramCrew's search_messages to find every message about \"<topic>\" across my connected Telegram chats. Show who said what, when, and in which chat, newest first, then summarise the latest status in two sentences."
+  },
+  {
+    "id": "safe-draft",
+    "title": "Draft a calm reply",
+    "subtitle": "Saved as a draft. You press send.",
+    "tool": "draft_reply",
+    "prompt": "Read the latest messages in my Telegram chat \"<chat name>\" with GramCrew, then write a short, friendly reply that answers the open question. Save it with draft_reply (it must stay a draft) and give me the link to review it."
+  },
+  {
+    "id": "digest-big-group",
+    "title": "Digest a busy group",
+    "subtitle": "500 messages into 5 key points.",
+    "tool": "get_chat_thread",
+    "prompt": "Use GramCrew's get_chat_thread on my Telegram group \"<group name>\" for the last 24 hours. Remove small talk and repeats, and give me the 5 most useful points with links or numbers kept exactly."
+  }
+]
