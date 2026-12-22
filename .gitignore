@@ -1,0 +1,5 @@
+/gramcrew
+/gramcrew.exe
+/dist/
+*.test
+.DS_Store

@@ -1,0 +1,33 @@
+# Security
+
+## Report a vulnerability
+
+Write to **security@gramcrew.com**. Please don't open a public issue. Include the version (`gramcrew version`), your operating system and the steps to reproduce it. Leave out real session files, tokens and private messages.
+
+We fix security problems in the latest release.
+
+## Where your data goes
+
+`gramcrew` talks to Telegram's servers and to programs on your computer. GramCrew has no server that receives your sessions, messages, contacts or usage data, and this repository contains no telemetry. The AI app you connect does receive the messages its tool calls return, and its own privacy terms apply to them.
+
+## How it works
+
+**Sessions.** A random 256-bit master key is stored in the macOS Keychain, Windows Credential Manager or the Linux Secret Service. Each account gets its own AES-256-GCM key, derived from the master key with HKDF-SHA256 and the account ID. A session file copied to another computer, or into another account's folder, can't be decrypted. Removing the last account deletes the master key.
+
+**Telegram requests.** A guard checks every API call before it is sent. It allows reads, the calls needed for sign-in and `messages.saveDraft`. It rejects read receipts, view counters, sending, editing, deleting and any method it doesn't know.
+
+**Accounts.** Each account has its own connection, session, index and allowlist. When a chat ID exists in more than one account, tools that read a thread or save a draft refuse to guess. They return the matching accounts, and the draft goes through the connection of the account that was named.
+
+**Allowlist.** Every query that returns messages requires the chat to be connected. Disconnecting a chat deletes its indexed messages.
+
+**Local access.** The MCP endpoint and the daemon API listen on `127.0.0.1` only and require separate 256-bit bearer tokens. The MCP token in `config.json` stays the same so that AI apps keep working. The daemon token in `daemon.json` changes on every start, and only it gives access to the full chat list. Both files have mode `0600`. The CLI rejects a `daemon.json` that points to another machine and, on macOS and Linux, one that belongs to another user or is readable by others. It sends the token only while the lock shows that a GramCrew process is alive.
+
+**Prompt injection.** Tool results mark message text as untrusted data and escape it so that it can't close its own wrapper. This lowers the risk, but a model can still be fooled. The limits above hold even then: it can't send, and it can't read chats you didn't connect.
+
+**Extensions.** Packs run in a JavaScript sandbox without access to files, the network, the keychain or the Telegram session.
+
+## What it doesn't protect against
+
+- Programs running under your own user account. They can read `~/.gramcrew` and may be able to ask the keychain for the key.
+- Someone with access to your unlocked disk. The message index is a plain SQLite file, so use full-disk encryption.
+- With `GRAMCREW_KEYRING_DIR`, anyone who can read that directory and the data directory.

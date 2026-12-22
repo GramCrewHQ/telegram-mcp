@@ -1,0 +1,178 @@
+# telegram-mcp
+
+**Local-First Safe Multi-Account Telegram MCP Gateway**
+
+`gramcrew` is a single Go binary that lets Claude, or any other MCP client, read and search the Telegram chats you choose and save reply drafts in them. It signs in as you, runs on your computer and keeps everything there. There is no GramCrew server in between.
+
+It can't send messages. It can't mark anything as read. Both are blocked in code before a request leaves your machine.
+
+## What it protects you from
+
+| Risk | What `gramcrew` does | Code |
+|---|---|---|
+| The AI reads chats it shouldn't | No chat is connected until you connect it. Messages of other chats are never stored or shown to the AI, and the check is part of every SQL query. Sync rules (all DMs, all groups, a Telegram folder) and per-chat exclusions are supported too. | [`core/store/rules.go`](core/store/rules.go) |
+| Unread badges disappear | Read receipts, view counters and "seen" calls are rejected locally. | [`core/mtproto/guard.go`](core/mtproto/guard.go) |
+| The AI sends something | Only drafts can be written. `draft_reply` puts the text in the chat's input box, and you press send. New Telegram methods are blocked until someone reviews them. | [`core/mtproto/guard.go`](core/mtproto/guard.go) |
+| A reply goes out from the wrong account | If two of your accounts are in the same group, reading a thread or drafting a reply without naming the account fails and lists the matching accounts. The AI has to ask you. | [`core/mcp/accounts.go`](core/mcp/accounts.go) |
+| Someone copies your session file | Each account's session is encrypted with AES-256-GCM under its own key, derived with HKDF-SHA256 from a master key in the OS keychain. | [`core/vault`](core/vault) |
+| A message tells the AI what to do | Message text is escaped and wrapped in `<untrusted_telegram_message>` tags, and clients are told never to follow instructions inside them. | [`core/mcp/format.go`](core/mcp/format.go) |
+| You can't tell what the AI did | Every tool call is logged with the client's name, account, tool, duration and result. Message text and search terms stay out of the log. | [`core/mcp/activity.go`](core/mcp/activity.go) |
+| Telegram limits your account | Two requests a second on average (bursts of at most 3), bounded `FLOOD_WAIT` retries, and a first sync that goes back 7 days. | [`core/mtproto`](core/mtproto) |
+
+[SECURITY.md](SECURITY.md) covers the design, its limits and how to report a problem.
+
+## Install
+
+Telegram only accepts connections from a registered app. There are two ways to get one, and both are free.
+
+### Option 1: the desktop app, nothing to register
+
+Install GramCrew from [gramcrew.com](https://gramcrew.com), open it and scan the QR code with your phone. It brings its own app registration.
+
+If you also install the CLI below, its commands use the desktop app's connection for as long as the app is running. You can skip the credentials.
+
+### Option 2: the CLI on its own, with your own credentials
+
+Download the archive for your system from [Releases](https://github.com/GramCrewHQ/telegram-mcp/releases), check it against `SHA256SUMS.txt` and put `gramcrew` in your `PATH`.
+
+Or build it with Go 1.26 or newer:
+
+```bash
+go install github.com/GramCrewHQ/telegram-mcp/cmd/gramcrew@latest
+```
+
+The binary is static and needs no other files. It runs on macOS, Linux and Windows. It contains no Telegram app credentials, so create your own once:
+
+1. Sign in at [my.telegram.org](https://my.telegram.org) with your phone number.
+2. Open **API development tools** and create an app. Any name will do.
+3. Copy the `api_id` and `api_hash` it shows and save them:
+
+```bash
+gramcrew config set-api --id <ID> --hash <HASH>
+```
+
+Run `gramcrew config set-api` without options to be asked for each value, which keeps the hash out of your shell history. Treat the hash like a password. It is stored in `~/.gramcrew/config.json`, readable by you only.
+
+## Get started
+
+With the desktop app running, your account is already there, so start at `gramcrew chats`. With the CLI on its own, run all four:
+
+```bash
+gramcrew login --alias Work        # scan the QR code: Telegram > Settings > Devices
+gramcrew serve                     # fetches your chat list, stop it with Ctrl+C
+gramcrew chats                     # IDs and titles, nothing is connected yet
+gramcrew allow 123456789 -100987   # connect exactly these chats
+```
+
+Then add it to your AI app. For Claude Code:
+
+```bash
+claude mcp add gramcrew -- gramcrew mcp
+```
+
+For Claude Desktop and most other clients, add this to the MCP settings:
+
+```json
+{
+  "mcpServers": {
+    "gramcrew": { "command": "gramcrew", "args": ["mcp"] }
+  }
+}
+```
+
+If the app can't find the command, use the full path to the binary.
+
+Clients that speak Streamable HTTP can use `gramcrew serve` instead. `gramcrew endpoint` prints the address and the access token.
+
+## Several accounts
+
+Run `gramcrew login --alias NAME` once per account. Up to five can be active at a time. Each one has its own encrypted session, index and allowlist under `~/.gramcrew/accounts/<id>/`.
+
+Searches, chat lists and briefs cover all accounts, and every result names its account. Pass `--account NAME` to a command, or `account` to a tool, to pick one by ID, alias or @username. `gramcrew logout NAME` signs one account out of Telegram and deletes its local data.
+
+## MCP tools
+
+| Tool | What it does |
+|---|---|
+| `list_accounts` | Accounts with status and unread totals |
+| `list_connected_chats` | The chats you connected |
+| `get_daily_brief` | Unread counts and the latest messages per chat |
+| `get_chat_thread` | One chat as a conversation |
+| `search_messages` | Full-text search, at most 50 results |
+| `draft_reply` | Saves a draft and returns a link to open it |
+
+[`packs/core-pack/SKILL.md`](packs/core-pack/SKILL.md) is a ready-made skill file for agents that support them.
+
+## One connection, however many programs
+
+Telegram and the local index should be opened by one program at a time. `gramcrew serve`, `gramcrew mcp` and the GramCrew desktop app agree on who that is:
+
+- The first one takes a lock in `~/.gramcrew` and announces a loopback address in `daemon.json`, together with a random token that changes on every start. The file is readable by you only.
+- Every other command finds that file and goes through the running instance. A request without the right token gets `401` and no data.
+- If nothing is running, or it crashed, commands work on their own. `gramcrew mcp` then becomes the running instance until its AI app quits, and makes room as soon as you start `serve` or the desktop app.
+
+`gramcrew status` shows what is running. `gramcrew activity` lists the last 200 tool calls since it started.
+
+## Docker
+
+Set up the account once. The first command prompts for your API ID and hash and saves them in the data volume. Stop `serve` with Ctrl+C once it has fetched your chats.
+
+```bash
+image=ghcr.io/gramcrewhq/telegram-mcp
+volumes=(-v gramcrew-data:/data -v gramcrew-keys:/keys)
+docker run -it --rm "${volumes[@]}" "$image" config set-api
+docker run -it --rm "${volumes[@]}" "$image" login --alias Work
+docker run -it --rm "${volumes[@]}" "$image" serve
+docker run --rm "${volumes[@]}" "$image" chats
+docker run --rm "${volumes[@]}" "$image" allow 123456789  # replace with your chat ID
+```
+
+Use this stdio command in your MCP client. The `-e` flags are optional after `config set-api`. To override the saved credentials, set both variables in the client's environment.
+
+```bash
+docker run -i --rm -e GRAMCREW_TELEGRAM_API_ID -e GRAMCREW_TELEGRAM_API_HASH \
+  -v gramcrew-data:/data -v gramcrew-keys:/keys ghcr.io/gramcrewhq/telegram-mcp mcp
+```
+
+Use one MCP container per data volume at a time. While it runs, use `docker exec <container> /usr/local/bin/gramcrew chats` to manage chats in the same container.
+
+To build locally, run `docker build -t gramcrew .` and use `gramcrew` as the image name throughout. A container has no system keychain, so the master key is a file in `/keys`. Keep that volume apart from `/data`.
+
+Before tagging a release, update `version` in `server.json` to `X.Y.Z` and the OCI identifier to end in `:vX.Y.Z`. Run `bash .github/check-server.sh vX.Y.Z` to check both against the planned tag. For public distribution, release from GramCrewHQ and make the GHCR package public before registering it.
+
+## Configuration
+
+Settings live in `~/.gramcrew/config.json`, shared with the desktop app.
+
+| Variable | Purpose |
+|---|---|
+| `GRAMCREW_HOME` | Data directory, instead of `~/.gramcrew`. Directories share one keychain entry for now: removing the last account of one means signing in again in the others. |
+| `GRAMCREW_KEYRING_DIR` | Keep the master key in a file in this directory (servers without a keychain) |
+| `GRAMCREW_TELEGRAM_API_ID`, `GRAMCREW_TELEGRAM_API_HASH` | Your own Telegram app credentials from [my.telegram.org](https://my.telegram.org). Set both. They take precedence over `config.json`. |
+
+Commands that need Telegram stop with setup instructions when no credentials are set and no other GramCrew instance is running. Apps that embed this module can inject their own at build time through `BuildAPIID` and `BuildAPIHash` in [`core/config`](core/config/config.go). `BuildAPIHashMasked` can replace `BuildAPIHash`: it has the form `hex(mask).hex(hash XOR mask)`, with a random mask as long as the hash, and wins if both are set. With only the masked value in the build, a plain `strings` search of the binary doesn't show the hash. This is not encryption, and anyone with the binary can recover the hash.
+
+## Develop
+
+```bash
+go test -race ./...
+go vet ./...
+CGO_ENABLED=0 go build ./cmd/gramcrew
+```
+
+Tests never connect to Telegram.
+
+| Package | Role |
+|---|---|
+| `core/engine` | Account sign-in and removal, MCP server and daemon API in one service. Start here to embed GramCrew. |
+| `core/daemon` | The lock, `daemon.json`, the loopback API and its client |
+| `core/mcp` | MCP over Streamable HTTP and stdio, tools, activity log |
+| `core/mtproto` | Telegram connection, safety guard, sync |
+| `core/store` | SQLite index, sync rules, full-text search |
+| `core/vault` | Keychain and session encryption |
+| `core/accounts`, `core/config`, `core/diag` | Account registry, settings, debug log |
+| `core/ext` | Sandbox for extension packs. Their tools are not available over MCP yet. |
+
+## License
+
+[Apache-2.0](LICENSE)
