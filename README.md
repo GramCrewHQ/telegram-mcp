@@ -6,6 +6,13 @@
 
 It can't send messages. It can't mark anything as read. Both are blocked in code before a request leaves your machine.
 
+## Local vs Cloud
+
+| Option | Best for | What stays online |
+|---|---|---|
+| **Open-Source Local** ($0, this repo) | Desktop and terminal AI | Runs on your laptop or server. Keep that machine online. |
+| **[GramCrew Cloud](https://gramcrew.com)** ($9/mo Early Bird, coming soon) | Claude and ChatGPT on **iPhone, Android, and the web** | Stays online 24/7 with your laptop closed. No local setup. [Updates on Telegram](https://t.me/GramCrewHQ) |
+
 ## What it protects you from
 
 | Risk | What `gramcrew` does | Code |

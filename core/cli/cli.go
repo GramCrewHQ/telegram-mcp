@@ -29,10 +29,12 @@ import (
 // EnvKeyringDir switches `serve` to a file keyring (no system keychain).
 const EnvKeyringDir = "GRAMCREW_KEYRING_DIR"
 
+const cloudHint = "Need Telegram on your phone while your laptop is closed? Early Bird Cloud: https://gramcrew.com"
+
 const usage = `GramCrew: connect Telegram to your own AI.
 
 Usage:
-  gramcrew login [--alias NAME]    Add a Telegram account (QR code)
+  gramcrew login [--alias NAME] [--json]  Add a Telegram account (QR code)
   gramcrew logout ACCOUNT          Remove one account and its local data
   gramcrew chats [--account NAME]  List chats and whether they are connected
   gramcrew allow [--account NAME] ID [ID...]
@@ -40,7 +42,7 @@ Usage:
   gramcrew mcp                     MCP server over stdio, for AI apps that start a command
   gramcrew serve                   Keep running: Telegram sync and the local MCP endpoint
   gramcrew endpoint                Print the local MCP endpoint and access token
-  gramcrew status                  Show whether GramCrew is running, and its accounts
+  gramcrew status [--json]         Show whether GramCrew is running, and its accounts
   gramcrew accounts                List accounts as JSON
   gramcrew activity                List what AI apps did since GramCrew started
   gramcrew config set-api [--id ID --hash HASH]
@@ -60,14 +62,24 @@ func Main(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	switch args[0] {
 	case "mcp", mcp.ProxyArg: // the setup prompt of the desktop app uses the longer name
 		err = runMCP(stdin, stdout, stderr)
-	case "status", "accounts", "activity":
+	case "status":
+		asJSON := len(args) == 2 && args[1] == "--json"
+		if len(args) != 1 && !asJSON {
+			fmt.Fprint(stderr, usage)
+			return 2
+		}
+		err = runStatus(stdout, asJSON)
+		if err == nil && !asJSON {
+			fmt.Fprintln(stdout, cloudHint)
+		}
+	case "accounts", "activity":
 		if len(args) != 1 {
 			fmt.Fprint(stderr, usage)
 			return 2
 		}
-		err = map[string]func(io.Writer) error{"status": runStatus, "accounts": runAccounts, "activity": runActivity}[args[0]](stdout)
+		err = map[string]func(io.Writer) error{"accounts": runAccounts, "activity": runActivity}[args[0]](stdout)
 	case "serve", "login", "logout":
-		err = runServe(args, stdout)
+		err = runServe(args, stdout, stderr)
 	case "chats":
 		err = runChats(args[1:], stdout)
 	case "allow":
@@ -209,11 +221,17 @@ func runAllow(args []string, out io.Writer) error {
 	return nil
 }
 
-func runServe(args []string, out io.Writer) error {
+func runServe(args []string, stdout, stderr io.Writer) error {
+	out := stdout
+	asJSON := args[0] == "login" && (len(args) == 2 || len(args) == 4) && args[len(args)-1] == "--json"
+	if asJSON {
+		args = args[:len(args)-1]
+		out = stderr
+	}
 	var alias string
 	if args[0] == "login" && len(args) != 1 {
 		if len(args) != 3 || args[1] != "--alias" || strings.TrimSpace(args[2]) == "" {
-			return errors.New("usage: login [--alias NAME]")
+			return errors.New("usage: login [--alias NAME] [--json]")
 		}
 		alias = args[2]
 	}
@@ -284,7 +302,11 @@ func runServe(args []string, out io.Writer) error {
 		if login {
 			status := svc.AddAccountStatus()
 			if status.Account != nil {
-				return json.NewEncoder(out).Encode(map[string]any{"already_connected": status.AlreadyConnected, "account": status.Account})
+				err := json.NewEncoder(stdout).Encode(map[string]any{"already_connected": status.AlreadyConnected, "account": status.Account})
+				if err == nil && !asJSON {
+					fmt.Fprintln(stdout, cloudHint)
+				}
+				return err
 			}
 			st = status.Telegram
 		}

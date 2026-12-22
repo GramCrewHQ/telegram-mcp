@@ -260,20 +260,30 @@ func runAccounts(out io.Writer) error {
 	return json.NewEncoder(out).Encode(rows)
 }
 
-func runStatus(out io.Writer) error {
+func runStatus(out io.Writer, asJSON bool) error {
 	ctx := context.Background()
 	cfg, d, rows, err := listAccounts(ctx)
 	if err != nil {
 		return err
 	}
+	var st daemon.Status
+	if d != nil {
+		st, err = d.Status(ctx)
+		if err != nil {
+			return err
+		}
+	}
+	if asJSON {
+		result := map[string]any{"version": config.Version, "running": d != nil, "endpoint": mcp.Endpoint(cfg.MCPPort()), "accounts": rows}
+		if d != nil {
+			result["pid"], result["instance_version"], result["started_at"] = st.PID, st.Version, st.StartedAt
+		}
+		return json.NewEncoder(out).Encode(result)
+	}
 	fmt.Fprintf(out, "GramCrew %s\n", config.Version)
 	if d == nil {
 		fmt.Fprintln(out, "Instance:  not running (commands work on their own)")
 	} else {
-		st, err := d.Status(ctx)
-		if err != nil {
-			return err
-		}
 		fmt.Fprintf(out, "Instance:  running (pid %d, version %s, since %s)\n", st.PID, st.Version, st.StartedAt.Local().Format("2006-01-02 15:04"))
 	}
 	fmt.Fprintf(out, "Endpoint:  %s\n", mcp.Endpoint(cfg.MCPPort()))
