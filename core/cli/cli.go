@@ -1,0 +1,373 @@
+// Package cli implements the gramcrew command line. Commands use a running
+// GramCrew instance if there is one (see core/daemon) and work on their own
+// otherwise.
+package cli
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/GramCrewHQ/telegram-mcp/core/config"
+	"github.com/GramCrewHQ/telegram-mcp/core/daemon"
+	"github.com/GramCrewHQ/telegram-mcp/core/engine"
+	"github.com/GramCrewHQ/telegram-mcp/core/mcp"
+	"github.com/GramCrewHQ/telegram-mcp/core/store"
+	"golang.org/x/term"
+	"rsc.io/qr"
+)
+
+// EnvKeyringDir switches `serve` to a file keyring (no system keychain).
+const EnvKeyringDir = "GRAMCREW_KEYRING_DIR"
+
+const usage = `GramCrew: connect Telegram to your own AI.
+
+Usage:
+  gramcrew login [--alias NAME]    Add a Telegram account (QR code)
+  gramcrew logout ACCOUNT          Remove one account and its local data
+  gramcrew chats [--account NAME]  List chats and whether they are connected
+  gramcrew allow [--account NAME] ID [ID...]
+                                   Connect exactly these chats, sync rules off ("allow none" clears)
+  gramcrew mcp                     MCP server over stdio, for AI apps that start a command
+  gramcrew serve                   Keep running: Telegram sync and the local MCP endpoint
+  gramcrew endpoint                Print the local MCP endpoint and access token
+  gramcrew status                  Show whether GramCrew is running, and its accounts
+  gramcrew accounts                List accounts as JSON
+  gramcrew activity                List what AI apps did since GramCrew started
+  gramcrew config set-api [--id ID --hash HASH]
+                                   Save your own Telegram app credentials (asks if you leave them out)
+  gramcrew version
+
+ACCOUNT and NAME are an account ID, alias or @username.
+`
+
+// Main runs a command and returns the process exit code.
+func Main(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	if len(args) == 0 {
+		fmt.Fprint(stderr, usage)
+		return 2
+	}
+	var err error
+	switch args[0] {
+	case "mcp", mcp.ProxyArg: // the setup prompt of the desktop app uses the longer name
+		err = runMCP(stdin, stdout, stderr)
+	case "status", "accounts", "activity":
+		if len(args) != 1 {
+			fmt.Fprint(stderr, usage)
+			return 2
+		}
+		err = map[string]func(io.Writer) error{"status": runStatus, "accounts": runAccounts, "activity": runActivity}[args[0]](stdout)
+	case "serve", "login", "logout":
+		err = runServe(args, stdout)
+	case "chats":
+		err = runChats(args[1:], stdout)
+	case "allow":
+		err = runAllow(args[1:], stdout)
+	case "endpoint":
+		err = runEndpoint(stdout)
+	case "config":
+		if len(args) < 2 || args[1] != "set-api" {
+			fmt.Fprint(stderr, usage)
+			return 2
+		}
+		err = runSetAPI(args[2:], stdin, stdout)
+	case "version", "--version", "-v":
+		fmt.Fprintln(stdout, "gramcrew", config.Version)
+	case "help", "--help", "-h":
+		fmt.Fprint(stdout, usage)
+	default:
+		fmt.Fprintf(stderr, "unknown command %q\n\n%s", args[0], usage)
+		return 2
+	}
+	if err != nil {
+		fmt.Fprintln(stderr, "gramcrew:", explain(err))
+		return 1
+	}
+	return 0
+}
+
+func loadConfig() (*config.Config, error) {
+	dir, err := config.DefaultDir(os.Getenv)
+	if err != nil {
+		return nil, err
+	}
+	return config.Load(dir, os.Getenv)
+}
+
+func runEndpoint(out io.Writer) error {
+	cfg, err := loadConfig()
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "endpoint: %s\ntoken:    %s\n", mcp.Endpoint(cfg.MCPPort()), cfg.MCPToken())
+	return nil
+}
+
+func accountFlag(args []string) (string, []string, error) {
+	if len(args) == 0 || args[0] != "--account" {
+		return "", args, nil
+	}
+	if len(args) < 2 || strings.TrimSpace(args[1]) == "" {
+		return "", nil, errors.New("--account requires a value")
+	}
+	return args[1], args[2:], nil
+}
+
+func runChats(args []string, out io.Writer) error {
+	sel, rest, err := accountFlag(args)
+	if err != nil || len(rest) != 0 {
+		return errors.New("usage: chats [--account NAME]")
+	}
+	list, err := readChats(sel)
+	if errors.Is(err, engine.ErrNoAccount) {
+		fmt.Fprintln(out, "No chats yet. Run `gramcrew login` first.")
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if len(list.Chats) == 0 {
+		fmt.Fprintln(out, "No chats yet. Run `gramcrew serve` once to fetch the chat list.")
+		return nil
+	}
+	for _, c := range list.Chats {
+		mark := "  "
+		if c.Selected {
+			mark = "✓ "
+		}
+		fmt.Fprintf(out, "%s%-16d %-8s %s\n", mark, c.ID, c.Kind, c.Title)
+	}
+	return nil
+}
+
+func readChats(selector string) (out daemon.Chats, err error) {
+	err = withIndex(selector, func(ctx context.Context, d *daemon.Client, a config.Account) (err error) {
+		out, err = d.Chats(ctx, strconv.FormatInt(a.ID, 10))
+		return err
+	}, func(ctx context.Context, a config.Account, st *store.Store) (err error) {
+		out, err = engine.ReadChats(ctx, a, st)
+		return err
+	})
+	return out, err
+}
+
+func runAllow(args []string, out io.Writer) error {
+	sel, args, err := accountFlag(args)
+	if err != nil {
+		return err
+	}
+	if len(args) == 0 {
+		return errors.New("give chat ids, or `allow none`")
+	}
+	ids := []int64{}
+	if !(len(args) == 1 && args[0] == "none") {
+		for _, a := range args {
+			id, err := strconv.ParseInt(a, 10, 64)
+			if err != nil {
+				return fmt.Errorf("%q is not a chat id", a)
+			}
+			ids = append(ids, id)
+		}
+	}
+	note := ""
+	waiting := func(a config.Account, otherwise string) string {
+		if a.SyncPaused {
+			return " This account is paused; they sync once it is resumed."
+		}
+		return otherwise
+	}
+	err = withIndex(sel, func(ctx context.Context, d *daemon.Client, a config.Account) error {
+		note = waiting(a, "")
+		return d.SetSelected(ctx, strconv.FormatInt(a.ID, 10), ids)
+	}, func(ctx context.Context, a config.Account, st *store.Store) error {
+		note = waiting(a, " They sync the next time GramCrew runs.")
+		return st.SetSelected(ctx, ids)
+	})
+	if errors.Is(err, engine.ErrNoAccount) {
+		if len(ids) > 0 {
+			return errors.New("unknown chat: no account connected")
+		}
+		fmt.Fprintln(out, "0 chat(s) connected. No accounts registered.")
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if len(ids) == 0 {
+		note = ""
+	}
+	fmt.Fprintf(out, "%d chat(s) connected, sync rules off.%s\n", len(ids), note)
+	return nil
+}
+
+func runServe(args []string, out io.Writer) error {
+	var alias string
+	if args[0] == "login" && len(args) != 1 {
+		if len(args) != 3 || args[1] != "--alias" || strings.TrimSpace(args[2]) == "" {
+			return errors.New("usage: login [--alias NAME]")
+		}
+		alias = args[2]
+	}
+	if args[0] == "serve" && len(args) != 1 {
+		return errors.New("usage: serve")
+	}
+	if args[0] == "logout" && len(args) != 2 {
+		return errors.New("usage: logout ACCOUNT")
+	}
+	cfg, err := loadConfig()
+	if err != nil {
+		return err
+	}
+	var remove int64
+	if args[0] == "logout" {
+		for _, a := range cfg.Accounts() {
+			if a.Matches(args[1]) {
+				if remove != 0 {
+					return errors.New("ambiguous account; specify account ID")
+				}
+				remove = a.ID
+			}
+		}
+		if remove == 0 {
+			return errors.New("unknown account")
+		}
+	}
+	mode := engine.Manage
+	if args[0] == "serve" {
+		mode = engine.Serve
+	}
+	svc, err := engine.New(engine.Options{Config: cfg, Keyring: keyring(), Mode: mode, RunTelegram: runTelegram})
+	if err != nil {
+		return err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	defer svc.Shutdown()
+	if err := svc.Start(ctx); err != nil {
+		return busy(err)
+	}
+	if remove != 0 {
+		res, err := svc.RemoveAccount(remove)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(out).Encode(res)
+	}
+	login := args[0] == "login"
+	if login {
+		if err := svc.StartAddAccount(alias); err != nil {
+			return err
+		}
+	} else {
+		fmt.Fprintf(out, "GramCrew %s, MCP endpoint %s\n", config.Version, mcp.Endpoint(cfg.MCPPort()))
+	}
+
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	var lastPhase, lastQR string
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-tick.C:
+		}
+		st := svc.TelegramStatus()
+		if login {
+			status := svc.AddAccountStatus()
+			if status.Account != nil {
+				return json.NewEncoder(out).Encode(map[string]any{"already_connected": status.AlreadyConnected, "account": status.Account})
+			}
+			st = status.Telegram
+		}
+		if st.LoginFailed {
+			return errors.New(st.Error)
+		}
+		if string(st.Phase) == lastPhase && st.QRURL == lastQR {
+			continue
+		}
+		lastPhase, lastQR = string(st.Phase), st.QRURL
+		switch st.Phase {
+		case "logged_out":
+			fmt.Fprintln(out, "Not signed in. Showing a QR code…")
+			if err := svc.StartAddAccount(""); err != nil {
+				return err
+			}
+		case "qr":
+			fmt.Fprintln(out, "Scan with Telegram on your phone: Settings > Devices > Link Desktop Device")
+			printQR(out, st.QRURL)
+		case "verifying":
+			fmt.Fprintln(out, "Scanned, verifying with Telegram…")
+		case "password":
+			if st.Error != "" {
+				fmt.Fprintln(out, st.Error)
+			}
+			fmt.Fprint(out, "Two-step verification password: ")
+			pw, err := readPassword()
+			fmt.Fprintln(out)
+			if err != nil {
+				return err
+			}
+			if err := svc.SubmitPassword(pw); err != nil {
+				fmt.Fprintln(out, err)
+			}
+			lastPhase = "" // re-evaluate next tick
+		case "ready":
+			fmt.Fprintf(out, "Signed in as %s. Use `gramcrew chats` and `gramcrew allow` to connect chats.\n", st.Account)
+		case "offline":
+			fmt.Fprintln(out, st.Error)
+		}
+	}
+}
+
+func readPassword() (string, error) {
+	if term.IsTerminal(int(os.Stdin.Fd())) {
+		b, err := term.ReadPassword(int(os.Stdin.Fd()))
+		return string(b), err
+	}
+	line, err := bufio.NewReader(os.Stdin).ReadString('\n')
+	return strings.TrimRight(line, "\r\n"), err
+}
+
+// printQR renders a QR code with half-block characters.
+func printQR(out io.Writer, text string) {
+	code, err := qr.Encode(text, qr.M)
+	if err != nil {
+		fmt.Fprintln(out, text)
+		return
+	}
+	const quiet = 2
+	n := code.Size
+	black := func(x, y int) bool {
+		if x < 0 || y < 0 || x >= n || y >= n {
+			return false
+		}
+		return code.Black(x, y)
+	}
+	var b strings.Builder
+	for y := -quiet; y < n+quiet; y += 2 {
+		for x := -quiet; x < n+quiet; x++ {
+			top, bottom := black(x, y), black(x, y+1)
+			switch {
+			case top && bottom:
+				b.WriteString(" ")
+			case top:
+				b.WriteString("▄")
+			case bottom:
+				b.WriteString("▀")
+			default:
+				b.WriteString("█")
+			}
+		}
+		b.WriteString("\n")
+	}
+	fmt.Fprint(out, b.String())
+}

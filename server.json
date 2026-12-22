@@ -1,0 +1,40 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.GramCrewHQ/telegram-mcp",
+  "description": "Local multi-account Telegram MCP with allowlists, read protection, draft defaults and audit logs.",
+  "repository": {
+    "url": "https://github.com/GramCrewHQ/telegram-mcp",
+    "source": "github"
+  },
+  "websiteUrl": "https://gramcrew.com",
+  "version": "0.1.0",
+  "packages": [
+    {
+      "registryType": "oci",
+      "identifier": "ghcr.io/gramcrewhq/telegram-mcp:v0.1.0",
+      "transport": { "type": "stdio" },
+      "runtimeHint": "docker",
+      "runtimeArguments": [
+        { "type": "named", "name": "-v", "value": "gramcrew-data:/data", "isRequired": true },
+        { "type": "named", "name": "-v", "value": "gramcrew-keys:/keys", "isRequired": true }
+      ],
+      "packageArguments": [
+        { "type": "positional", "value": "mcp", "isRequired": true }
+      ],
+      "environmentVariables": [
+        {
+          "name": "GRAMCREW_TELEGRAM_API_ID",
+          "description": "Telegram app API ID from my.telegram.org. Set together with the API hash.",
+          "isRequired": true,
+          "format": "number"
+        },
+        {
+          "name": "GRAMCREW_TELEGRAM_API_HASH",
+          "description": "Telegram app API hash paired with the API ID. Keep it private.",
+          "isRequired": true,
+          "isSecret": true
+        }
+      ]
+    }
+  ]
+}

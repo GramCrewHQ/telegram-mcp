@@ -1,0 +1,115 @@
+name: release-cli
+
+# A tag vX.Y.Z (or vX.Y.Z-rc.1, published as a pre-release) builds the CLI for
+# every platform and publishes a GitHub Release.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-cli-${{ github.ref }}
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: bash .github/check-server.sh "$GITHUB_REF_NAME"
+      - run: go vet ./...
+      - run: go test -race -count=1 ./...
+
+  release:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Build archives
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME#v}"
+          PKG=github.com/GramCrewHQ/telegram-mcp/core/config
+          LDFLAGS="-s -w -X $PKG.Version=$VERSION"
+          mkdir -p dist
+          for target in darwin/amd64 darwin/arm64 linux/amd64 linux/arm64 windows/amd64; do
+            os=${target%/*} arch=${target#*/}
+            name="gramcrew_${VERSION}_${os}_${arch}"
+            dir="$RUNNER_TEMP/$name"
+            mkdir -p "$dir"
+            cp LICENSE README.md "$dir/"
+            if [ "$os" = windows ]; then
+              GOOS=$os GOARCH=$arch go build -trimpath -ldflags "$LDFLAGS" -o "$dir/gramcrew.exe" ./cmd/gramcrew
+              (cd "$dir" && zip -q "$GITHUB_WORKSPACE/dist/$name.zip" ./*)
+            else
+              GOOS=$os GOARCH=$arch go build -trimpath -ldflags "$LDFLAGS" -o "$dir/gramcrew" ./cmd/gramcrew
+              tar -C "$dir" -czf "dist/$name.tar.gz" .
+            fi
+          done
+          tar -xzf "dist/gramcrew_${VERSION}_linux_amd64.tar.gz" -C "$RUNNER_TEMP" ./gramcrew
+          test "$("$RUNNER_TEMP/gramcrew" version)" = "gramcrew $VERSION"
+          export GRAMCREW_HOME=$(mktemp -d) GRAMCREW_KEYRING_DIR=$(mktemp -d)
+          "$RUNNER_TEMP/gramcrew" status
+          # Public binaries carry no Telegram app credentials, so signing in
+          # must stop with the instructions for getting some.
+          # The output is not shown: with credentials it could be a QR code.
+          code=0
+          timeout 30 "$RUNNER_TEMP/gramcrew" login >"$RUNNER_TEMP/login.out" 2>"$RUNNER_TEMP/login.err" || code=$?
+          if [ "$code" != 1 ] || [ -s "$RUNNER_TEMP/login.out" ] ||
+            ! grep -qF "https://my.telegram.org" "$RUNNER_TEMP/login.err" || ! grep -qF "https://gramcrew.com" "$RUNNER_TEMP/login.err"; then
+            echo "::error::login without credentials must stop with the setup guide (exit code $code)"; exit 1
+          fi
+          (cd dist && sha256sum gramcrew_* > SHA256SUMS.txt && cat SHA256SUMS.txt)
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          FLAGS=(--verify-tag --title "gramcrew ${GITHUB_REF_NAME#v}" --generate-notes)
+          case "$GITHUB_REF_NAME" in *-*) FLAGS+=(--prerelease) ;; esac
+          gh release create "$GITHUB_REF_NAME" dist/* "${FLAGS[@]}"
+
+  publish-image:
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Set image name and version
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/telegram-mcp"
+          if [[ "$image:$GITHUB_REF_NAME" != "$(jq -r '.packages[0].identifier' server.json)" ]]; then
+            echo "::warning::This repository publishes to a different namespace than the public Registry package."
+          fi
+          echo "IMAGE=$image" >> "$GITHUB_ENV"
+          echo "VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          build-args: VERSION=${{ env.VERSION }}
+          tags: |
+            ${{ env.IMAGE }}:${{ github.ref_name }}
+            ${{ env.IMAGE }}:latest
