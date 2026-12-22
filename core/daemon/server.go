@@ -1,0 +1,131 @@
+package daemon
+
+import (
+	"context"
+	"crypto/subtle"
+	"encoding/json"
+	"net/http"
+	"sync"
+	"time"
+
+	"github.com/GramCrewHQ/telegram-mcp/core/mcp"
+	"github.com/GramCrewHQ/telegram-mcp/core/store"
+)
+
+// Backend is what an owner lets local programs see and change. It never
+// hands out message text, sessions or keys.
+type Backend interface {
+	Accounts(ctx context.Context) ([]mcp.AccountSummary, error)
+	// Chats lists every chat of one account, connected or not. account is an
+	// ID, alias or @username; "" is the only enabled account.
+	Chats(ctx context.Context, account string) (Chats, error)
+	// SetSelected connects exactly these chats and switches sync rules off.
+	SetSelected(ctx context.Context, account string, ids []int64) error
+	Activity() []mcp.Activity
+}
+
+// Status describes the running owner.
+type Status struct {
+	Version     string               `json:"version"`
+	PID         int                  `json:"pid"`
+	StartedAt   time.Time            `json:"started_at"`
+	MCPEndpoint string               `json:"mcp_endpoint"`
+	Accounts    []mcp.AccountSummary `json:"accounts"`
+}
+
+// Chats are one account's chats and the rules that decide which of them sync.
+type Chats struct {
+	Account mcp.Identity    `json:"account"`
+	Rules   store.SyncRules `json:"rules"`
+	Chats   []store.Chat    `json:"chats"`
+}
+
+type health struct {
+	Status  string `json:"status"`
+	PID     int    `json:"pid"`
+	Version string `json:"version"`
+}
+
+type selection struct {
+	Selected []int64 `json:"selected"`
+}
+
+type failure struct {
+	Error string `json:"error"`
+}
+
+const maxBody = 1 << 20
+
+// handler serves the API. Nothing, not even which paths exist, is answered
+// without the token.
+func handler(info Info, o Options) http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) {
+		reply(w, http.StatusOK, health{"ok", info.PID, info.Version})
+	})
+	mux.HandleFunc("GET /v1/status", func(w http.ResponseWriter, r *http.Request) {
+		list, err := o.Backend.Accounts(r.Context())
+		answer(w, Status{info.Version, info.PID, info.StartedAt, o.MCPEndpoint, list}, err)
+	})
+	mux.HandleFunc("GET /v1/accounts", func(w http.ResponseWriter, r *http.Request) {
+		list, err := o.Backend.Accounts(r.Context())
+		answer(w, list, err)
+	})
+	mux.HandleFunc("GET /v1/chats", func(w http.ResponseWriter, r *http.Request) {
+		chats, err := o.Backend.Chats(r.Context(), r.URL.Query().Get("account"))
+		answer(w, chats, err)
+	})
+	mux.HandleFunc("PUT /v1/chats", func(w http.ResponseWriter, r *http.Request) {
+		var in selection
+		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody))
+		dec.DisallowUnknownFields()
+		// A missing list must not read as "disconnect everything".
+		if err := dec.Decode(&in); err != nil || in.Selected == nil {
+			reply(w, http.StatusBadRequest, failure{`expected {"selected":[chat ids]}`})
+			return
+		}
+		answer(w, in, o.Backend.SetSelected(r.Context(), r.URL.Query().Get("account"), in.Selected))
+	})
+	mux.HandleFunc("GET /v1/activity", func(w http.ResponseWriter, _ *http.Request) {
+		reply(w, http.StatusOK, o.Backend.Activity())
+	})
+	var once sync.Once
+	mux.HandleFunc("POST /v1/yield", func(w http.ResponseWriter, _ *http.Request) {
+		if o.OnYield == nil {
+			reply(w, http.StatusConflict, failure{"this GramCrew instance keeps running"})
+			return
+		}
+		reply(w, http.StatusAccepted, struct{}{})
+		go once.Do(o.OnYield) // it waits for this very request to finish
+	})
+	mux.Handle("/mcp", o.MCP(info.Token))
+
+	want := []byte("Bearer " + info.Token)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), want) != 1 {
+			w.Header().Set("WWW-Authenticate", `Bearer realm="gramcrew-daemon"`)
+			reply(w, http.StatusUnauthorized, failure{"unauthorized"})
+			return
+		}
+		if r.Header.Get("Origin") != "" { // browsers have no business here
+			reply(w, http.StatusForbidden, failure{"forbidden origin"})
+			return
+		}
+		mux.ServeHTTP(w, r)
+	})
+}
+
+func answer(w http.ResponseWriter, v any, err error) {
+	if err != nil {
+		reply(w, http.StatusUnprocessableEntity, failure{err.Error()})
+		return
+	}
+	reply(w, http.StatusOK, v)
+}
+
+func reply(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(v)
+}
