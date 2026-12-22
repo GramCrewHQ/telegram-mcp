@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# OCI packages carry the tag in the identifier. Check it against both versions.
+# OCI packages carry the tag in the identifier, npm packages have a version.
+# Check both against the server version. release-cli.yml expects OCI first.
 jq -es --arg tag "${1:-}" '
   length == 1 and (.[0] | .version as $version |
     .name == "io.github.GramCrewHQ/telegram-mcp" and
@@ -10,10 +11,15 @@ jq -es --arg tag "${1:-}" '
     .websiteUrl == "https://gramcrew.com" and
     (.version | test("^[0-9]+[.][0-9]+[.][0-9]+(-[0-9A-Za-z.-]+)?$")) and
     ($tag == "" or $tag == "v" + .version) and
-    (.packages | length == 1) and
+    (.packages | length == 2) and
     (.packages[0] |
       .registryType == "oci" and
-      .identifier == "ghcr.io/gramcrewhq/telegram-mcp:v" + $version and
+      .identifier == "ghcr.io/gramcrewhq/telegram-mcp:v" + $version) and
+    (.packages[1] |
+      .registryType == "npm" and
+      .identifier == "@gramcrew/telegram-mcp" and
+      .version == $version) and
+    all(.packages[];
       .transport.type == "stdio" and
       .packageArguments[0].value == "mcp" and
       (.environmentVariables | INDEX(.name) |
@@ -24,6 +30,14 @@ jq -es --arg tag "${1:-}" '
 
 grep -Fq "io.modelcontextprotocol.server.name=\"$(jq -r .name server.json)\"" Dockerfile || {
   echo "Dockerfile registry label must match server.json" >&2
+  exit 1
+}
+
+# The MCP Registry accepts the npm package only if it names this server.
+jq -e --slurpfile server server.json '
+  .name == $server[0].packages[1].identifier and .mcpName == $server[0].name
+' npm/package.json >/dev/null || {
+  echo "npm/package.json name and mcpName must match server.json" >&2
   exit 1
 }
 

@@ -1,0 +1,29 @@
+{
+  "name": "@gramcrew/telegram-mcp",
+  "version": "0.1.0",
+  "description": "Local-first multi-account Telegram MCP gateway with explicit chat allowlists, unread badge protection, draft-by-default replies, and an audit log.",
+  "mcpName": "io.github.GramCrewHQ/telegram-mcp",
+  "keywords": ["mcp", "mcp-server", "model-context-protocol", "telegram"],
+  "license": "Apache-2.0",
+  "homepage": "https://gramcrew.com",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/GramCrewHQ/telegram-mcp.git",
+    "directory": "npm"
+  },
+  "bin": {
+    "gramcrew": "./bin/gramcrew.js",
+    "telegram-mcp": "./bin/gramcrew.js"
+  },
+  "files": ["bin"],
+  "scripts": {
+    "test": "node --test test/launcher.test.mjs"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "dependencies": {}
+}

@@ -35,6 +35,8 @@ go test -race -count=1 ./...
 CGO_ENABLED=0 go build ./cmd/gramcrew
 ```
 
+If you change `npm/`, also run `node --test npm/test/launcher.test.mjs` with Node.js 18 or newer.
+
 The binary has to build without cgo for macOS, Linux and Windows. If you touch files, locks or processes, check another platform as well:
 
 ```bash

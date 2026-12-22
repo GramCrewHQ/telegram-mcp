@@ -40,7 +40,15 @@ If you also install the CLI below, its commands use the desktop app's connection
 
 ### Option 2: the CLI on its own, with your own credentials
 
-Download the archive for your system from [Releases](https://github.com/GramCrewHQ/telegram-mcp/releases), check it against `SHA256SUMS.txt` and put `gramcrew` in your `PATH`.
+With Node.js 18 or newer, install it from npm:
+
+```bash
+npm install -g @gramcrew/telegram-mcp
+```
+
+The [npm package](npm/README.md) is a small launcher without dependencies. On first use it downloads the binary for your system from Releases, checks it against `SHA256SUMS.txt` and keeps it in your cache folder.
+
+Or download the archive for your system from [Releases](https://github.com/GramCrewHQ/telegram-mcp/releases), check it against `SHA256SUMS.txt` and put `gramcrew` in your `PATH`.
 
 Or build it with Go 1.26 or newer:
 
@@ -87,7 +95,15 @@ For Claude Desktop and most other clients, add this to the MCP settings:
 }
 ```
 
-If the app can't find the command, use the full path to the binary.
+If the app can't find the command, use the full path to the binary. With Node.js you can also let `npx` find it:
+
+```json
+{
+  "mcpServers": {
+    "gramcrew": { "command": "npx", "args": ["-y", "@gramcrew/telegram-mcp", "mcp"] }
+  }
+}
+```
 
 Clients that speak Streamable HTTP can use `gramcrew serve` instead. `gramcrew endpoint` prints the address and the access token.
 
@@ -145,7 +161,7 @@ Use one MCP container per data volume at a time. While it runs, use `docker exec
 
 To build locally, run `docker build -t gramcrew .` and use `gramcrew` as the image name throughout. A container has no system keychain, so the master key is a file in `/keys`. Keep that volume apart from `/data`.
 
-Before tagging a release, update `version` in `server.json` to `X.Y.Z` and the OCI identifier to end in `:vX.Y.Z`. Run `bash .github/check-server.sh vX.Y.Z` to check both against the planned tag. For public distribution, release from GramCrewHQ and make the GHCR package public before registering it.
+Before tagging a release, update `version` in `server.json` and in its npm package to `X.Y.Z`, and the OCI identifier to end in `:vX.Y.Z`. Run `bash .github/check-server.sh vX.Y.Z` to check them against the planned tag. For public distribution, release from GramCrewHQ and make the GHCR package public. Then run the `publish-npm` workflow with the new version, and `publish-mcp-registry` last, because the Registry looks up both packages.
 
 ## Configuration
 

@@ -35,6 +35,29 @@
           "isSecret": true
         }
       ]
+    },
+    {
+      "registryType": "npm",
+      "identifier": "@gramcrew/telegram-mcp",
+      "version": "0.1.0",
+      "transport": { "type": "stdio" },
+      "packageArguments": [
+        { "type": "positional", "value": "mcp", "isRequired": true }
+      ],
+      "environmentVariables": [
+        {
+          "name": "GRAMCREW_TELEGRAM_API_ID",
+          "description": "Telegram app API ID from my.telegram.org. Set together with the API hash.",
+          "isRequired": true,
+          "format": "number"
+        },
+        {
+          "name": "GRAMCREW_TELEGRAM_API_HASH",
+          "description": "Telegram app API hash paired with the API ID. Keep it private.",
+          "isRequired": true,
+          "isSecret": true
+        }
+      ]
     }
   ]
 }
