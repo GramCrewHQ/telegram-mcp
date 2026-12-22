@@ -1,0 +1,278 @@
+// Package mtproto wraps gotd/td with GramCrew's safety rails:
+//
+//   - Guard: read receipts, view counters and every "send" style call are
+//     rejected locally, before any byte goes to Telegram.
+//   - RateLimit: 2 requests a second with bursts of up to 3 (token bucket).
+//   - FloodWait: honours FLOOD_WAIT with bounded retries.
+//
+// Profile photo downloads marked WithOwnPacing skip the last two: their
+// caller paces them itself.
+package mtproto
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+	"unicode"
+
+	"github.com/gotd/td/bin"
+	"github.com/gotd/td/telegram"
+	"github.com/gotd/td/tg"
+	"github.com/gotd/td/tgerr"
+)
+
+// ErrForbiddenReadReceipt is returned for any call that would mark messages
+// as read or bump view counters. GramCrew never clears unread badges.
+var ErrForbiddenReadReceipt = errors.New("gramcrew: blocked locally: this request would mark messages as read")
+
+// ErrForbiddenWrite is returned for any call that would send or change
+// anything on the user's behalf. GramCrew only saves drafts.
+var ErrForbiddenWrite = errors.New("gramcrew: blocked locally: only drafts can be written")
+
+// The policy is an allow-list by verb, so new Telegram methods are blocked
+// until reviewed: only reads (get*/search*/check*/resolve*), the session
+// plumbing gotd itself needs, and messages.saveDraft may pass.
+// Middlewares see each API call before gotd wraps it: invokeWithLayer and
+// initConnection are added per connection below the chain, so they never
+// reach this policy (see gotd telegram/internal/manager/conn.go).
+var allowedNamespaces = map[string]bool{"help": true, "updates": true, "langpack": true}
+
+// allowedAuth is every auth.* call that QR sign-in and the session need. The
+// rest is blocked, also when it looks like a read: it would sign out other
+// devices, approve someone else's sign-in or start a sign-in this app doesn't
+// offer.
+var allowedAuth = map[string]bool{
+	"auth.exportLoginToken":    true, // QR code, and the check after a scan
+	"auth.importLoginToken":    true, // QR sign-in of an account on another DC
+	"auth.checkPassword":       true, // 2FA password
+	"auth.exportAuthorization": true, // use another DC, such as for photos
+	"auth.importAuthorization": true, // gotd sends it below this guard today
+	"auth.bindTempAuthKey":     true, // same, and only with PFS on
+	"auth.logOut":              true,
+}
+
+var readVerbs = []string{"get", "search", "check", "resolve"}
+
+// sideEffectReads look like reads but act on the user's behalf (they press
+// a bot button or send a query to a bot).
+var sideEffectReads = map[string]bool{"messages.getBotCallbackAnswer": true, "messages.getInlineBotResults": true}
+
+// readReceiptActions mark things as read/seen; everything else not allowed is
+// treated as a write.
+var readReceiptPrefixes = []string{"read", "incrementStoryViews", "viewSponsored"}
+
+var typeNames = tg.TypesMap()
+
+// MethodName returns "namespace.method" for a TL request (or "").
+func MethodName(input bin.Encoder) string {
+	obj, ok := input.(interface{ TypeID() uint32 })
+	if !ok {
+		return ""
+	}
+	name, _, _ := strings.Cut(typeNames[obj.TypeID()], "#")
+	return name
+}
+
+// check classifies a request; nil means it may go to Telegram.
+func check(input bin.Encoder) error {
+	name := MethodName(input)
+	if name == "" {
+		return fmt.Errorf("gramcrew: blocked locally: unidentifiable request %T", input)
+	}
+	if v, ok := input.(*tg.MessagesGetMessagesViewsRequest); ok && v.Increment {
+		return fmt.Errorf("%w (%s increment)", ErrForbiddenReadReceipt, name)
+	}
+	return Policy(name)
+}
+
+// Policy decides for a method name such as "messages.readHistory".
+func Policy(name string) error {
+	ns, action, ok := strings.Cut(name, ".")
+	if !ok {
+		action, ns = name, ""
+	}
+	switch {
+	case allowedNamespaces[ns], allowedAuth[name]:
+		return nil
+	case ns == "auth":
+		return fmt.Errorf("%w (%s)", ErrForbiddenWrite, name)
+	case name == "messages.saveDraft":
+		return nil
+	case sideEffectReads[name]:
+		return fmt.Errorf("%w (%s)", ErrForbiddenWrite, name)
+	}
+	for _, p := range readReceiptPrefixes {
+		if strings.HasPrefix(action, p) {
+			return fmt.Errorf("%w (%s)", ErrForbiddenReadReceipt, name)
+		}
+	}
+	for _, v := range readVerbs {
+		if strings.HasPrefix(action, v) && len(action) > len(v) && unicode.IsUpper(rune(action[len(v)])) {
+			return nil
+		}
+	}
+	return fmt.Errorf("%w (%s)", ErrForbiddenWrite, name)
+}
+
+// Guard rejects read receipts and writes before they reach the network.
+func Guard() telegram.Middleware {
+	return telegram.MiddlewareFunc(func(next tg.Invoker) telegram.InvokeFunc {
+		return func(ctx context.Context, input bin.Encoder, output bin.Decoder) error {
+			if err := check(input); err != nil {
+				return err
+			}
+			return next.Invoke(ctx, input, output)
+		}
+	})
+}
+
+// SleepFunc waits for d or until ctx is done.
+type SleepFunc func(ctx context.Context, d time.Duration) error
+
+// RealSleep is the production SleepFunc.
+func RealSleep(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return ctx.Err()
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}
+
+type ownPacingKey struct{}
+
+// WithOwnPacing marks ctx for a caller that paces its own profile photo
+// downloads (a few workers, a token bucket and a global FLOOD_WAIT back-off). upload.getFile requests made with it skip RateLimit
+// and FloodWait and call wait (if not nil) instead, right before the request
+// leaves: after a cold file DC pool has connected, so a FLOOD_WAIT that
+// arrived meanwhile still holds it. Every other method keeps both
+// middlewares, and Guard always runs.
+func WithOwnPacing(ctx context.Context, wait func(context.Context) error) context.Context {
+	if wait == nil {
+		wait = func(context.Context) error { return nil }
+	}
+	return context.WithValue(ctx, ownPacingKey{}, wait)
+}
+
+// HasOwnPacing reports whether ctx was marked WithOwnPacing.
+func HasOwnPacing(ctx context.Context) bool {
+	_, ok := ctx.Value(ownPacingKey{}).(func(context.Context) error)
+	return ok
+}
+
+// WaitOwnPacing runs the wait given to WithOwnPacing (nil if unmarked).
+func WaitOwnPacing(ctx context.Context) error {
+	if wait, ok := ctx.Value(ownPacingKey{}).(func(context.Context) error); ok {
+		return wait(ctx)
+	}
+	return nil
+}
+
+// ownPacing reports whether a request is a self-paced photo download.
+func ownPacing(ctx context.Context, input bin.Encoder) bool {
+	return HasOwnPacing(ctx) && MethodName(input) == "upload.getFile"
+}
+
+// Production pace of everything but profile photos: 2 requests a second on
+// average, up to 3 at once after a quiet spell (a sync round that finds nothing
+// new is three or four requests).
+const (
+	requestInterval = 500 * time.Millisecond
+	requestBurst    = 3
+)
+
+// RateLimit is a token bucket: up to burst requests at once, refilled by one
+// every interval. Callers share it. A caller that had to wait asks again when
+// it wakes, so late wakers (the computer slept) don't all go at once and one
+// that gave up takes no turn.
+func RateLimit(interval time.Duration, burst int, now func() time.Time, sleep SleepFunc) telegram.Middleware {
+	var (
+		mu sync.Mutex
+		// full is when the bucket is full again: each request moves it one
+		// interval on, and may leave up to burst-1 intervals before it.
+		full time.Time
+	)
+	return telegram.MiddlewareFunc(func(nextInv tg.Invoker) telegram.InvokeFunc {
+		return func(ctx context.Context, input bin.Encoder, output bin.Decoder) error {
+			if ownPacing(ctx, input) {
+				if err := WaitOwnPacing(ctx); err != nil {
+					return err
+				}
+				return nextInv.Invoke(ctx, input, output)
+			}
+			for {
+				mu.Lock()
+				n := now()
+				if full.Before(n) {
+					full = n
+				}
+				wait := full.Sub(n) - time.Duration(burst-1)*interval
+				if wait <= 0 {
+					full = full.Add(interval)
+				}
+				mu.Unlock()
+				if wait <= 0 {
+					break
+				}
+				if err := sleep(ctx, wait); err != nil {
+					return err
+				}
+			}
+			return nextInv.Invoke(ctx, input, output)
+		}
+	})
+}
+
+// interactive calls answer a person waiting at the 2FA password form: their
+// FLOOD_WAIT goes straight back (the form says how long to wait) instead of
+// being slept on, and a spent SRP answer is never sent twice.
+var interactive = map[string]bool{"account.getPassword": true, "auth.checkPassword": true}
+
+// FloodWait retries FLOOD_WAIT errors up to maxRetries times, as long as the
+// requested wait is at most maxWait. Longer waits, and every wait of an
+// interactive call or a self-paced photo download, are returned to the caller.
+func FloodWait(maxRetries int, maxWait time.Duration, sleep SleepFunc) telegram.Middleware {
+	return telegram.MiddlewareFunc(func(next tg.Invoker) telegram.InvokeFunc {
+		return func(ctx context.Context, input bin.Encoder, output bin.Decoder) error {
+			if interactive[MethodName(input)] || ownPacing(ctx, input) {
+				return next.Invoke(ctx, input, output)
+			}
+			for attempt := 0; ; attempt++ {
+				err := next.Invoke(ctx, input, output)
+				d, ok := tgerr.AsFloodWait(err)
+				if !ok || attempt >= maxRetries || d > maxWait {
+					return err
+				}
+				if err := sleep(ctx, d+time.Second); err != nil {
+					return err
+				}
+			}
+		}
+	})
+}
+
+// Chain applies middlewares to invoker; the first middleware is outermost.
+func Chain(invoker tg.Invoker, mws ...telegram.Middleware) tg.Invoker {
+	for i := len(mws) - 1; i >= 0; i-- {
+		invoker = mws[i].Handle(invoker)
+	}
+	return invoker
+}
+
+// Middlewares is the production chain: guard first (blocked calls never wait),
+// then flood-wait retries, each retry passing through the rate limiter.
+func Middlewares() []telegram.Middleware {
+	return []telegram.Middleware{
+		Guard(),
+		FloodWait(3, 5*time.Minute, RealSleep),
+		RateLimit(requestInterval, requestBurst, time.Now, RealSleep),
+	}
+}
