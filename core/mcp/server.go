@@ -20,6 +20,8 @@ import (
 	"sync"
 	"time"
 	"unicode"
+
+	"github.com/GramCrewHQ/telegram-mcp/core/attach"
 )
 
 // Protocol versions we speak, newest first.
@@ -34,7 +36,15 @@ type ToolDef struct {
 }
 
 // Handler runs a tool. Errors become isError results visible to the model.
-type Handler func(ctx context.Context, args json.RawMessage) (string, error)
+type Handler func(ctx context.Context, args json.RawMessage) ([]attach.Content, error)
+
+// textTool is a Handler that answers with one text.
+func textTool(run func(ctx context.Context, args json.RawMessage) (string, error)) Handler {
+	return func(ctx context.Context, args json.RawMessage) ([]attach.Content, error) {
+		text, err := run(ctx, args)
+		return []attach.Content{attach.Text(text)}, err
+	}
+}
 
 // DefaultClientName is shown when the AI client doesn't introduce itself.
 const DefaultClientName = "AI Client"
@@ -343,14 +353,9 @@ func (s *Server) Handle(ctx context.Context, body []byte) []byte {
 	return b
 }
 
-type textContent struct {
-	Type string `json:"type"`
-	Text string `json:"text"`
-}
-
 type toolResult struct {
-	Content []textContent `json:"content"`
-	IsError bool          `json:"isError"`
+	Content []attach.Content `json:"content"`
+	IsError bool             `json:"isError"`
 }
 
 func (s *Server) dispatch(ctx context.Context, req request) (any, *rpcError) {
@@ -395,14 +400,14 @@ func (s *Server) dispatch(ctx context.Context, req request) (any, *rpcError) {
 		defer done()
 		ci, _ := ctx.Value(callInfoKey{}).(*callInfo)
 		start := s.clock()
-		text, err := h(ctx, p.Arguments)
+		content, err := h(ctx, p.Arguments)
 		if ci != nil { // an AI client over HTTP (in-app checks are not logged)
 			s.record(ci, p.Name, start, err)
 		}
 		if err != nil {
-			return toolResult{Content: []textContent{{"text", err.Error()}}, IsError: true}, nil
+			return toolResult{Content: []attach.Content{attach.Text(err.Error())}, IsError: true}, nil
 		}
-		return toolResult{Content: []textContent{{"text", text}}}, nil
+		return toolResult{Content: content}, nil
 	}
 	return nil, &rpcError{codeMethodNotFound, "method not found: " + req.Method}
 }
@@ -429,6 +434,7 @@ func (s *Server) record(ci *callInfo, tool string, start time.Time, err error) {
 }
 
 // CallTool runs a tool directly in-process; it is not logged as AI activity.
+// It returns the text of the result, without any file.
 func (s *Server) CallTool(ctx context.Context, name string, args json.RawMessage) (string, error) {
 	h := s.handlers[name]
 	if h == nil {
@@ -438,7 +444,17 @@ func (s *Server) CallTool(ctx context.Context, name string, args json.RawMessage
 	defer s.callMu.RUnlock()
 	ctx, done := s.accountCtx(ctx)
 	defer done()
-	return h(ctx, args)
+	content, err := h(ctx, args)
+	if err != nil {
+		return "", err
+	}
+	var texts []string
+	for _, c := range content {
+		if c.Type == "text" {
+			texts = append(texts, c.Text)
+		}
+	}
+	return strings.Join(texts, "\n"), nil
 }
 
 const maxBody = 1 << 20

@@ -78,12 +78,12 @@ func NewCoreServer(version string, d Deps) (*Server, error) {
 	}
 	t := tools{d}
 	s, err := NewServer("gramcrew", version, Instructions, defs, map[string]Handler{
-		"list_accounts":        t.listAccounts,
-		"list_connected_chats": t.listConnectedChats,
-		"get_chat_thread":      t.getChatThread,
-		"search_messages":      t.searchMessages,
-		"draft_reply":          t.draftReply,
-		"get_daily_brief":      t.getDailyBrief,
+		"list_accounts":        textTool(t.listAccounts),
+		"list_connected_chats": textTool(t.listConnectedChats),
+		"get_chat_thread":      textTool(t.getChatThread),
+		"search_messages":      textTool(t.searchMessages),
+		"draft_reply":          textTool(t.draftReply),
+		"get_daily_brief":      textTool(t.getDailyBrief),
 	})
 	if err != nil {
 		return nil, err

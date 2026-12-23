@@ -28,7 +28,7 @@ func TestResetStopsInFlightCallsBeforeTheWipe(t *testing.T) {
 		returned.Store(true)
 		return "", ctx.Err()
 	}
-	s, err := NewServer("t", "0", "", []ToolDef{{Name: "slow"}}, map[string]Handler{"slow": slow})
+	s, err := NewServer("t", "0", "", []ToolDef{{Name: "slow"}}, map[string]Handler{"slow": textTool(slow)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,7 +57,7 @@ func TestResetStopsInFlightCallsBeforeTheWipe(t *testing.T) {
 	}
 	// The next call works normally.
 	ok := func(ctx context.Context, _ json.RawMessage) (string, error) { return "fine", ctx.Err() }
-	s.handlers["slow"] = ok
+	s.handlers["slow"] = textTool(ok)
 	rpc(t, ts.URL+"/mcp", "", toolCall("slow", map[string]any{}))
 	if l := s.Activity().List(); len(l) != 1 || l[0].Status != StatusOK {
 		t.Fatalf("calls after sign-out run with a live context: %+v", l)
