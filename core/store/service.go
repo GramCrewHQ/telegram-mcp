@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"strconv"
+
+	"github.com/GramCrewHQ/telegram-mcp/core/safety"
 )
 
 // TelegramServiceNotificationsUserID is the Telegram account that sends login
@@ -13,7 +15,7 @@ import (
 //
 // It is a user, and users keep their raw positive id here (see Chat.ID). The
 // ids -777000 and -1000000777000 are unrelated groups.
-const TelegramServiceNotificationsUserID int64 = 777000
+const TelegramServiceNotificationsUserID = safety.ServiceNotificationsUserID
 
 // ErrServiceNotifications refuses the chat above.
 var ErrServiceNotifications = errors.New("gramcrew: Telegram's service notifications (chat 777000) hold login codes and can never be connected, read or written to")
