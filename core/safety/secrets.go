@@ -1,0 +1,623 @@
+package safety
+
+import (
+	"encoding/base64"
+	"regexp"
+	"slices"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+)
+
+// This file finds credentials in text. Three kinds of evidence count: a shape
+// that only a key has (a prefix, a PEM block, a JWT), a place that holds a
+// credential (a URL, a header) and a name next to a value (PASSWORD=...).
+// Anything ambiguous, such as 64 hexadecimal digits, needs words around it that
+// say what it is, because transaction hashes and commits look the same.
+//
+// Go's regular expressions take linear time, so no text can stall them.
+
+// span is a byte range to replace.
+type span struct{ start, end int }
+
+// redactSecrets replaces every secret and returns how many there were.
+func redactSecrets(s string) (string, int) {
+	text, at := legible(s)
+	found := secretSpans(text)
+	if len(found) == 0 {
+		return s, 0
+	}
+	slices.SortFunc(found, func(a, b span) int { return a.start - b.start })
+	merged := found[:1]
+	for _, f := range found[1:] {
+		if last := &merged[len(merged)-1]; f.start < last.end {
+			last.end = max(last.end, f.end)
+		} else {
+			merged = append(merged, f)
+		}
+	}
+	var b strings.Builder
+	done := 0
+	for _, f := range merged {
+		if at != nil {
+			f = span{at[f.start], at[f.end]}
+		}
+		b.WriteString(s[done:f.start])
+		b.WriteString(SecretPlaceholder)
+		done = f.end
+	}
+	b.WriteString(s[done:])
+	return b.String(), len(merged)
+}
+
+// legible undoes what keyboards, autocorrect and invisible characters do to a
+// key, keeping its case. at[i] is where byte i of the result comes from in s;
+// nil means that both are the same.
+func legible(s string) (text string, at []int) {
+	if !strings.ContainsFunc(s, func(r rune) bool { return r >= utf8.RuneSelf }) {
+		return s, nil
+	}
+	b := make([]byte, 0, len(s))
+	at = make([]int, 0, len(s)+1)
+	for i := 0; i < len(s); {
+		r, n := utf8.DecodeRuneInString(s[i:])
+		c := -1 // the ASCII character to use instead
+		switch {
+		case r < utf8.RuneSelf:
+			c = int(r)
+		case r == utf8.RuneError:
+		case r >= 0xff01 && r <= 0xff5e: // full-width ASCII
+			c = int(r - 0xff01 + '!')
+		case unicode.Is(unicode.Pd, r) || r == '−':
+			c = '-'
+		default:
+			switch f := foldRune(r); f {
+			case quote:
+				c = '"'
+			case ' ', '\n':
+				c = int(f)
+			case -1:
+				i += n
+				continue
+			}
+		}
+		if c >= 0 {
+			b, at = append(b, byte(c)), append(at, i)
+		} else {
+			for k := range n {
+				b, at = append(b, s[i+k]), append(at, i+k)
+			}
+		}
+		i += n
+	}
+	return string(b), append(at, len(s))
+}
+
+func secretSpans(text string) []span {
+	lower := strings.ToLower(text) // for literals only: offsets can differ
+	run := longestRun(text)
+	var found []span
+	for i := range keyShapes {
+		p := &keyShapes[i]
+		if run < p.run || !containsAny(lower, p.literals) {
+			continue
+		}
+		for _, m := range p.re.FindAllStringSubmatchIndex(text, -1) {
+			g := span{m[0], m[1]}
+			for i := 2; i < len(m); i += 2 {
+				if m[i] >= 0 {
+					g = span{m[i], m[i+1]}
+				}
+			}
+			if g.end > g.start && (p.valid == nil || p.valid(text[g.start:g.end])) {
+				found = append(found, g)
+			}
+		}
+	}
+	found = append(found, headerSpans(text, lower)...)
+	if containsAny(lower, nameParts) {
+		found = append(found, namedSpans(text)...)
+	}
+	return append(found, contextSpans(text, lower, run)...)
+}
+
+// longestRun is the length of the longest string of characters keys are made
+// of. Ordinary words are short, which rules most expressions out at once.
+func longestRun(text string) int {
+	n, longest := 0, 0
+	for i := range len(text) {
+		if c := text[i]; isDigit(rune(c)) || isLetter(rune(c)) || strings.IndexByte("_-+/=", c) >= 0 {
+			n++
+			longest = max(longest, n)
+		} else {
+			n = 0
+		}
+	}
+	return longest
+}
+
+func containsAny(s string, literals []string) bool {
+	return slices.ContainsFunc(literals, func(l string) bool { return strings.Contains(s, l) })
+}
+
+// keyShape finds secrets by their form alone. The group that matched is the
+// secret, or the whole match without groups. The expression runs only when the lower-case
+// text has one of the literals.
+type keyShape struct {
+	run      int // needs a longestRun of this length, too
+	literals []string
+	re       *regexp.Regexp
+	valid    func(string) bool
+}
+
+func shape(re string, literals ...string) keyShape {
+	return keyShape{literals: literals, re: regexp.MustCompile(re)}
+}
+
+func (k keyShape) long(run int) keyShape {
+	k.run = run
+	return k
+}
+
+func (k keyShape) when(valid func(string) bool) keyShape {
+	k.valid = valid
+	return k
+}
+
+const pemName = `(?:[A-Z0-9]+[ \t]+)*PRIVATE[ \t]+KEY(?:[ \t]+BLOCK)?[ \t]*-+`
+
+var keyShapes = []keyShape{
+	// Private key blocks. Telegram splits long messages, so one can lack its
+	// start or its end.
+	shape(`(?is)-+[ \t]*BEGIN[ \t]+`+pemName+`.*?(?:-+[ \t]*END[ \t]+`+pemName+`|$)`, "begin"),
+	shape(`(?i)(?:[A-Za-z0-9+/=]{16,}(?:\s|\\r|\\n)+)*[A-Za-z0-9+/=]*(?:\s|\\r|\\n)*-+[ \t]*END[ \t]+`+pemName, "end"),
+	shape(`(?i)AGE-SECRET-KEY-1[A-Z0-9]{20,}`, "age-secret-key-"),
+
+	// AI services.
+	shape(`sk-(?:proj|ant|svcacct|admin|or|None|lf)-[\w-]{10,}`, "sk-"),
+	shape(`(?:^|[^A-Za-z0-9])(sk-[A-Za-z0-9]{20,}[\w-]*)`, "sk-"),
+	shape(`(?:^|[^A-Za-z0-9])(sk-[\w-]{20,})`, "sk-").when(mixed),
+	shape(`(?:gsk_|xai-|pplx-|r8_|hf_|api_org_)[A-Za-z0-9]{20,}`, "gsk_", "xai-", "pplx-", "r8_", "hf_", "api_org_"),
+	shape(`AIza[\w-]{30,}|\bAQ\.Ab[\w-]{30,}|GOCSPX-[\w-]{20,}|\bya29\.[\w.-]{20,}|\b1//0[\w-]{30,}`, "aiza", "aq.ab", "gocspx-", "ya29.", "1//0"),
+
+	// Code hosting, packages and cloud platforms.
+	shape(`gh[pousr]_[\w.-]{15,}\w|github_pat_\w{20,}`, "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"),
+	shape(`gl(?:pat|ptt|cbt|rt|dt|oas|soat|ft|imt|agent)-[\w.-]{15,}\w`, "glpat-", "glptt-", "glcbt-", "glrt-", "gldt-", "gloas-", "glsoat-", "glft-", "glimt-", "glagent-"),
+	shape(`(?:^|[^A-Za-z0-9])((?:AKIA|ASIA|ABIA|ACCA)[A-Z0-9]{16,})`, "akia", "asia", "abia", "acca"),
+	shape(`npm_[A-Za-z0-9]{20,}|pypi-[\w-]{20,}|dckr_(?:pat|oat)_[\w-]{20,}`, "npm_", "pypi-", "dckr_"),
+	shape(`cf(?:ut|at|k)_[\w-]{20,}|\bv1\.0-[0-9a-f]{24}-[0-9a-f]{100,}`, "cfut_", "cfat_", "cfk_", "v1.0-"),
+	shape(`do[opr]_v1_[0-9a-f]{32,}|dapi[0-9a-f]{32}|\bhv[sbr]\.[\w-]{20,}|sbp_[0-9a-f]{32,}|sb_secret_[\w-]{16,}|sntry[su]_[\w+/=-]{20,}|gl(?:sa|c)_[\w+/=-]{20,}|tskey-[\w-]{16,}|PMAK-[\w-]{20,}|NRAK-[A-Z0-9]{20,}`,
+		"_v1_", "dapi", "hvs.", "hvb.", "hvr.", "sbp_", "sb_secret_", "sntry", "glsa_", "glc_", "tskey-", "pmak-", "nrak-"),
+
+	// Payments, chat and other services.
+	shape(`(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{10,}|whsec_[A-Za-z0-9+/=_-]{16,}`, "k_live_", "k_test_", "whsec_"),
+	shape(`creem_\w{16,}`, "creem_").when(mixed),
+	shape(`xox[a-z](?:\.xox[a-z])?-[\w-]{10,}|xapp-[\w-]{10,}`, "xox", "xapp-"),
+	shape(`hooks\.slack\.com/(?:services|workflows|triggers)/([\w/-]{10,})`, "hooks.slack.com"),
+	shape(`(?i)discord(?:app)?\.com/api/(?:v\d+/)?webhooks/\d+/([\w-]{20,})`, "/webhooks/"),
+	shape(`\b[MNO][\w-]{22,28}\.[\w-]{6,7}\.[\w-]{27,}`, ".").when(mixed).long(27),
+	shape(`(?:^|[^0-9])(\d{8,10}:[\w-]{35,})`, ":").long(35),
+	shape(`\b(?:key-|SK)[0-9a-f]{32}\b`, "key-", "sk").long(32),
+	shape(`\bLTAI[A-Za-z0-9]{12,}|\bAKID[A-Za-z0-9]{13,}`, "ltai", "akid"),
+	shape(`\bSG\.[\w-]{16,}\.[\w-]{16,}|shp(?:at|ca|pa|ss)_[0-9a-fA-F]{32}|sq0(?:atp|csp)-[\w-]{20,}|ATATT3x[\w=-]{20,}|lin_api_[A-Za-z0-9]{20,}|(?:ntn|secret)_[A-Za-z0-9]{40,}`,
+		"sg.", "shp", "sq0", "atatt3x", "lin_api_", "ntn_", "secret_"),
+
+	// Logins in URLs. A database password is often not percent-encoded, so it
+	// reaches to the last @. Other URLs can have an @ in their path.
+	shape(`(?i)(?:postgres(?:ql)?|mysql|mariadb|mongodb|rediss?|amqps?|clickhouse|mssql|sqlserver|nats)(?:\+\w+)?://[^\s:/]*:(\S+)@`, "://"),
+	shape(`(?i)[a-z][a-z0-9+.-]*://[^\s:/@?#]*:([^\s/@?#]+)@`, "://"),
+	shape(`[\w.-]+:([^\s/:]+)@(?:\d{1,3}(?:\.\d{1,3}){3}|[\w.-]+:\d{2,5})\b`, "@"),
+	shape(`(?i)tg://login\?token=([\w%=-]+)`, "tg://login"),
+	shape(`(?i)[?&](?:key|code|auth|sig|signature|x-amz-signature|x-amz-security-token|x-goog-signature)=([\w%.~+/=-]{16,})`, "?", "&").when(func(v string) bool {
+		return mixed(v) && (strings.ContainsFunc(v, isUpper) && strings.ContainsFunc(v, isLower) || strings.Trim(v, "0123456789abcdef") == "")
+	}),
+
+	shape(`eyJ[\w-]{8,}(?:\.[\w-]*){2,4}`, "eyj"),
+	shape(`(?i)(?:\b|_)bearer\s+["'`+"`"+`]?([\w.~+/=-]{16,})`, "bearer").when(func(v string) bool { return random(v, 16) }),
+	shape(`(?i)(?:\b|_)basic\s+([A-Za-z0-9+/]{8,}={0,2})`, "basic").when(func(v string) bool {
+		raw, err := base64.RawStdEncoding.DecodeString(strings.TrimRight(v, "="))
+		return err == nil && strings.Contains(string(raw), ":")
+	}),
+	shape(`(?i)(?:^|\s)--(?:[a-z]+-)*(?:password|passwd|passphrase|token|secret|api-?key|access-key|secret-key|private-key)[ \t]+([^\s-]\S*)`, "--").when(literal),
+	shape(`(?i)<[\w.:-]*(?:password|passwd|secret|token|api-?key|private-?key)(?:\s[^<>]*)?>([^<\s][^<]*)</`, "</").when(literal),
+	shape(`(?:\b|_)sshpass[ \t]+-p[ \t]*(\S+)|(?:\b|_)mysql(?:dump|admin)?[ \t][^\n]*?-p([^\s-]\S*)`, "sshpass", "mysql").when(literal),
+	shape(`(?i)(?:\b|_)curl\b[^\n]*?\s(?:-u|--user)[ \t]*["']?[^\s:"']+:(\S+)`, "curl").when(literal),
+}
+
+// mixed: a digit next to letters, which hyphenated words rarely have, and not
+// only as a year or a counter at the end.
+func mixed(v string) bool {
+	body := strings.TrimRight(v, "0123456789")
+	return strings.ContainsFunc(body, isDigit) && strings.ContainsFunc(body, isLetter)
+}
+
+func isDigit(r rune) bool  { return r >= '0' && r <= '9' }
+func isLetter(r rune) bool { return r|0x20 >= 'a' && r|0x20 <= 'z' }
+func isUpper(r rune) bool  { return r >= 'A' && r <= 'Z' }
+func isLower(r rune) bool  { return r >= 'a' && r <= 'z' }
+
+// head is enough of a value to judge it by, however long it is.
+func head(v string) string { return v[:min(len(v), 256)] }
+
+// random: at least n characters that look generated rather than written.
+func random(v string, n int) bool {
+	if len(v) < n || strings.Contains(v, "://") {
+		return false
+	}
+	digit, letter := strings.ContainsFunc(v, isDigit), strings.ContainsFunc(v, isLetter)
+	word := !strings.ContainsFunc(v, func(r rune) bool { return !isDigit(r) && !isLetter(r) })
+	return digit && letter || word && len(v) >= max(n, 16)
+}
+
+var (
+	// variable is a reference to a value kept elsewhere.
+	variable = regexp.MustCompile(`^(?:\$\{?[A-Z_][A-Z0-9_]*\}?|\$\{.*|\$\(.*|\{\{.*|<[^<>]*>?|%[A-Z_]+%|process\.env\b.*|os\.(?:environ|getenv)\b.*|\[redacted.*|\[filtered.*)[;,"'` + "`" + `)]*$`)
+	masked   = regexp.MustCompile(`^[*•●xX.…_#-]+$`)
+	// reference is code that stays code without spaces around: a call on an
+	// object, or a field that is named like the credential itself.
+	reference = regexp.MustCompile(`(?i)^[A-Z_]\w*(?:\??\.[A-Z_]\w*)+(?:\(.*\)[\s,;)}]*$|(?:\.|_)?(?:password|passwd|secret|token|key)[;,)}]*(?:\s|$))`)
+	// expression is code that computes the value: getPassword(), req.body.token
+	expression = regexp.MustCompile(`^(?:await\b.*|new\b.*|[A-Za-z_]\w*(?:\??\.[A-Za-z_]\w*)*\(.*|[A-Za-z_]\w*(?:\??\.[A-Za-z_]\w*)+[;,)]*)$`)
+	// notValues follow the name of a credential without being one.
+	notValues = regexp.MustCompile(`(?i)^(?:true|false|null|nil|none|undefined|empty|string|str|text|number|int|bool|boolean|any|object|bytes?|varchar|required|optional|yes|no|n/?a|ok|unknown|missing|invalid|incorrect|wrong|correct|expired|changed|updated|reset|forgotten|forgot|hidden|protected|secret|password|1password|token|please|same|link|here|sent|below|above|see|at|the|is|not|must|should|and|or)$`)
+	// address is a public blockchain address, which people call a token.
+	address = regexp.MustCompile(`^(?:0x[0-9a-fA-F]{40}|T[1-9A-HJ-NP-Za-km-z]{33}|[EUk]Q[\w-]{46}|[1-9A-HJ-NP-Za-km-z]{32,44})$`)
+)
+
+// literal reports whether v can be a credential at all.
+func literal(v string) bool {
+	v = head(v)
+	v = strings.Trim(v, `"'`+"`"+`\`)
+	return v != "" && !variable.MatchString(v) && !masked.MatchString(v)
+}
+
+var headerName = regexp.MustCompile(`(?i)(?:\b|_)(?:authorization|(?:set-)?cookie)\b(?:["'\\]{0,3}[ \t]*[:=][ \t]*["'\\]{0,3}|["'][ \t]*,[ \t]*["'])(?:(bearer|basic|token|bot|digest|api-?key|negotiate|ntlm|hmac|aws4-hmac-sha256)[ \t]+)?`)
+
+// headerSpans finds the value of HTTP headers that carry a login.
+func headerSpans(text, lower string) []span {
+	if !containsAny(lower, []string{"authorization", "cookie"}) {
+		return nil
+	}
+	var found []span
+	e := ends{text: text}
+	taken := 0 // everything before is part of a value
+	for _, m := range headerName.FindAllStringSubmatchIndex(text, -1) {
+		if m[1] < taken {
+			continue
+		}
+		v := span{m[1], e.wordEnd(m[1])}
+		scheme := ""
+		if m[2] >= 0 {
+			scheme = strings.ToLower(text[m[2]:m[3]])
+		}
+		cookie := strings.Contains(strings.ToLower(text[m[0]:m[1]]), "cookie")
+		if cookie || scheme == "digest" || strings.HasPrefix(scheme, "aws4") { // a list of values
+			v.end = e.lineEnd(v.start)
+		}
+		// Keep what closes a quoted header.
+		for v.end > v.start && strings.IndexByte("\"'`\\,}])", text[v.end-1]) >= 0 {
+			v.end--
+		}
+		got := head(text[v.start:v.end])
+		switch {
+		case !literal(got),
+			cookie && !strings.Contains(got, "="),
+			!cookie && scheme == "" && !random(got, 16):
+			continue
+		}
+		taken = v.end
+		found = append(found, v)
+	}
+	return found
+}
+
+// credentialName matches the name of a credential, the rest of a longer name
+// and what stands between it and the value. The value is read separately: a
+// rejected one can hold the name of the next.
+var credentialName = regexp.MustCompile(`(?i)(?:` +
+	`(passwords?|passwd|passphrase|passcode|passwort|pwd|pass|\bpw\b|密码|密碼|口令|пароль|contraseña|senha|mot de passe|パスワード|비밀번호)` +
+	`|(seed[ _-]?(?:phrase|words)|mnemonic(?:[ _-]?phrase)?|(?:secret[ _-]?)?recovery[ _-]?phrase|助记词|助記詞)` +
+	`|((?:api|access|secret|private|auth|client|bot|webhook|encryption|signing|master|session|refresh|service|deploy|consumer|shared|license|bearer)[ _-]?(?:key|token|secret|hash)|secret|密钥|密鑰|私钥|私鑰|令牌)` +
+	`|(token|[_-]key|\b[as]k\b)` +
+	`)([\w.-]*)(["'` + "`" + `*_\\)\]]{0,4})` +
+	`(?:([ \t]*)(=>|:=|=|:)[ \t]*` + // assigned
+	`|([ \t]*(?:\b(?:is|was|to)\b|[ \t]-[ \t]|->|是|为|為|改成|改为|改為|设为|設為|设置为)[ \t]*:?[ \t]*)` + // told
+	`|\s*)`) // or just next to each other
+
+// nameParts has a part of every name above.
+var nameParts = []string{"pass", "pwd", "pw", "seed", "mnemonic", "recovery", "key", "token", "secret", "hash", "ak", "sk",
+	"密", "口令", "助", "私", "令牌", "пароль", "contraseña", "senha", "パスワード", "비밀번호"}
+
+// Names that contain one of the words above but hold something else.
+var (
+	// Before "token" and "key" only: CACHE_PASSWORD is a password.
+	harmlessPrefix = regexp.MustCompile(`(?i)(?:^|[_.-])(?:max|min|num|next|page|prev|total|public|pub|primary|foreign|sort|partition|cache|idempotency)[_-]?$`)
+	harmlessSuffix = regexp.MustCompile(`(?i)(?:^|[_.-])(?:count|limit|type|url|uri|id|ids|name|expir\w*|ttl|length|len|size|max|min|policy|file|path|dir|manager|address|symbol|hint|field|label|format|version|algorithm|used|usage|enabled|required|placeholder|timeout|interval|duration|retries|attempts|days|hours|minutes|seconds|price|cost|supply|amount|balance|decimals|rate)$`)
+	camelHump      = regexp.MustCompile(`([a-z0-9])([A-Z])`)
+)
+
+type credentialKind int
+
+const (
+	password credentialKind = iota + 1
+	seedPhrase
+	strong
+	weak // "token" and "..._key" mean many other things
+)
+
+// namedSpans finds values that follow the name of a credential.
+func namedSpans(text string) []span {
+	var found []span
+	e := ends{text: text}
+	taken := 0 // everything before is part of a value
+	for _, m := range credentialName.FindAllStringSubmatchIndex(text, -1) {
+		if m[1] < taken {
+			continue
+		}
+		kind := credentialKind(0)
+		for k := password; k <= weak; k++ {
+			if m[2*k] >= 0 {
+				kind = k
+			}
+		}
+		start, end := m[2*kind], m[2*kind+1]
+		word, suffix := text[start:end], text[m[10]:m[11]]
+		for start > 0 && isNameByte(text[start-1]) {
+			start--
+		}
+		prefix := text[start:m[2*kind]]
+		told := m[18] >= 0
+		separate := !told && m[16] < 0
+		from := m[1] // where the value starts
+		switch plural := strings.EqualFold(suffix, "s"); {
+		case word[0] >= utf8.RuneSelf && suffix != "": // no space after a Chinese name
+			from, suffix, told, separate = m[10], "", false, true
+			m[16] = -1
+		case separate && from == m[13]: // nothing in between
+			continue
+		case plural && kind == weak && word != strings.ToUpper(word), !plural && continues(word, suffix):
+			continue
+		case !strings.EqualFold(prefix+word+suffix, "secret_id") && harmlessSuffix.MatchString(camelHump.ReplaceAllString(suffix, "${1}_${2}")):
+			continue
+		case kind == weak && harmlessPrefix.MatchString(camelHump.ReplaceAllString(prefix, "${1}_${2}")):
+			continue
+		}
+		name := prefix + word + suffix
+		shouting := strings.ContainsFunc(name, isUpper) && !strings.ContainsFunc(name, isLower)
+		assigned := m[16] >= 0 && text[m[16]:m[17]] != ":"
+		if strings.EqualFold(word, "pass") && (told || separate || prefix != "" && isLetter(rune(prefix[len(prefix)-1])) && !(shouting && assigned)) {
+			continue // a season pass, bypass, compass
+		}
+		if told && kind != password && strings.HasPrefix(strings.ToLower(strings.TrimSpace(text[m[18]:m[19]])), "to") {
+			continue // the access key to the building
+		}
+		// A name written by a program, not in a sentence.
+		quoted := strings.ContainsAny(text[m[12]:m[13]], `"'`)
+		identifier := quoted || shouting || strings.Contains(name, "_") || camelCase(name) || strings.HasPrefix(strings.ToLower(name), "x-")
+		if kind == weak && (shouting && (assigned || prefix != "") || identifier && prefix != "" && strings.EqualFold(word, "token")) {
+			kind = strong
+		}
+
+		v, quotes := e.valueAt(from)
+		if v.start == v.end && m[16] >= 0 && !assigned { // on the next line, like after a heading
+			next := v.start + len(text[v.start:]) - len(strings.TrimLeft(text[v.start:], " \t\r\n"))
+			if v = (span{next, e.wordEnd(next)}); strings.TrimSpace(text[v.end:e.lineEnd(v.end)]) != "" || !passwordLike(text[v.start:v.end]) || strings.HasSuffix(text[v.start:v.end], ":") {
+				continue
+			}
+			identifier = false
+		}
+		// In a URL the value ends with its parameter.
+		if start > 0 && (text[start-1] == '?' || text[start-1] == '&') {
+			if i := strings.IndexAny(text[v.start:v.end], "&#"); i >= 0 {
+				v.end = v.start + i
+			}
+		}
+		if kind == seedPhrase && !quotes && m[16] >= 0 && identifier {
+			v.end = e.lineEnd(v.start)
+		}
+		got := text[v.start:v.end]
+		core := strings.TrimRight(strings.Trim(head(got), `"'`+"`"+`\`), ".,;:!?)}]\"'`\\")
+		if !literal(got) || core == "" || notValues.MatchString(core) {
+			continue
+		}
+		line := head(text[v.start:e.lineEnd(v.start)])
+		if !quotes && reference.MatchString(line) {
+			continue
+		}
+		spaced := m[14] >= 0 && m[15] > m[14]
+		ok := false
+		switch {
+		case kind == weak:
+			n := 16
+			if quoted {
+				n = 8
+			}
+			ok = random(core, n) && !address.MatchString(core)
+		case kind == seedPhrase:
+			ok = m[16] >= 0 && (identifier || quotes) // sentences: see contextSpans
+		case separate:
+			ok = kind == password && passwordLike(core) || random(core, 16) && mixed(core)
+		case told:
+			ok = kind == password && passwordLike(core) || random(core, 8)
+		case assigned:
+			ok = quotes || !(spaced && expression.MatchString(line))
+		case identifier:
+			ok = !(quotes && strings.Contains(core, " ") && !strings.ContainsFunc(core, isDigit)) // a label
+		case kind == password:
+			alone := strings.TrimSpace(text[v.end:e.lineEnd(v.end)]) == ""
+			ok = passwordLike(core) || alone && len(core) >= 4 && core[0] < utf8.RuneSelf ||
+				len(core) >= 4 && strings.ContainsFunc(core, isLetter) && strings.ContainsAny(core, notInWords)
+		default:
+			ok = random(core, 6)
+		}
+		if ok {
+			taken = v.end
+			found = append(found, v)
+		}
+	}
+	return found
+}
+
+const notInWords = "0123456789!@#$%^&*+=~|"
+
+func passwordLike(v string) bool {
+	return len(v) >= 6 && !strings.Contains(v, "://") && strings.ContainsAny(v, notInWords)
+}
+
+func isNameByte(c byte) bool {
+	return c == '_' || c == '-' || c == '.' || isDigit(rune(c)) || isLetter(rune(c))
+}
+
+// continues reports whether suffix only makes word longer, as in secretary or
+// tokenizer, instead of starting another part of the name.
+func continues(word, suffix string) bool {
+	if suffix == "" {
+		return false
+	}
+	last, next := rune(word[len(word)-1]), rune(suffix[0])
+	return isLower(next) || isUpper(next) && isUpper(last)
+}
+
+func camelCase(s string) bool {
+	for i := 1; i < len(s); i++ {
+		if isLower(rune(s[i-1])) && isUpper(rune(s[i])) {
+			return true
+		}
+	}
+	return false
+}
+
+// valueAt returns the value that starts at i: what is between its quotes, or
+// everything up to white space or a Chinese, Japanese or Korean character.
+func (e *ends) valueAt(i int) (v span, quoted bool) {
+	text := e.text
+	if strings.HasPrefix(text[i:], "[") { // a list
+		if n := strings.IndexByte(text[i:e.lineEnd(i)], ']'); n > 0 {
+			return span{i + 1, i + n}, false
+		}
+	}
+	open := i
+	if strings.HasPrefix(text[i:], `\`) { // quotes inside a JSON string
+		open++
+	}
+	if open < len(text) && strings.IndexByte("\"'`", text[open]) >= 0 {
+		end := e.lineEnd(open)
+		for k := open + 1; k < end; k++ {
+			switch {
+			case text[k] == text[open]:
+				return span{open + 1, k}, true
+			case text[k] != '\\' || k+1 == end:
+			case open > i && text[k+1] == text[open]: // the closing quote is escaped, too
+				return span{open + 1, k}, true
+			default:
+				k++
+			}
+		}
+		if end > open+1 {
+			return span{open + 1, end}, true // never closed: it may have spaces
+		}
+	}
+	return span{i, e.wordEnd(i)}, false
+}
+
+// ends finds where words and lines end. It remembers the last answer, because
+// many names in one long word would otherwise read it again and again.
+type ends struct {
+	text       string
+	word, line span
+}
+
+func (e *ends) wordEnd(i int) int {
+	return e.find(&e.word, i, func(r rune) bool { return unicode.IsSpace(r) || r >= 0x2e80 && r != utf8.RuneError })
+}
+
+func (e *ends) lineEnd(i int) int {
+	return e.find(&e.line, i, func(r rune) bool { return r == '\n' })
+}
+
+func (e *ends) find(last *span, i int, stop func(rune) bool) int {
+	if i < last.start || i > last.end || last.end == 0 {
+		n := strings.IndexFunc(e.text[i:], stop)
+		if n < 0 {
+			n = len(e.text) - i
+		}
+		*last = span{i, i + n}
+	}
+	return last.end
+}
+
+// Words that say what an otherwise ordinary string is.
+var (
+	aboutKeys   = regexp.MustCompile(`(?i)(?:priv(?:ate)?|secret|wallet)[\s_-]{0,3}keys?(?:\b|_)|\bpk\b|私钥|私鑰|密钥|приватн|clave privada|秘密鍵|개인키|\bwif\b|(?:\b|_)keypair`)
+	aboutSeeds  = regexp.MustCompile(`(?i)seed[ _-]?(?:phrase|words?|key)|\bseed(?:\s*[:=]|\s+is\b)|mnemonic|recovery[ _-]?(?:phrase|words)|secret[ _-]?phrase|助记词|助記詞|恢复词|мнемон|сид[ -]?фраз`)
+	longHex     = regexp.MustCompile(`(?:0[xX])?[0-9a-fA-F]{64,}`)
+	longBase58  = regexp.MustCompile(`[1-9A-HJ-NP-Za-km-z]{51,}`)
+	byteArray   = regexp.MustCompile(`\[(?:\s*\d{1,3}\s*,){31,}\s*\d{1,3}\s*,?\s*\]`)
+	hashLabel   = regexp.MustCompile(`(?i)(?:tx|txn|txid|tx_?hash|hash|commit|sha-?\d*|digest|checksum|block|transaction|signature|sig|public[ _-]?key|pub[ _-]?key|address|交易|哈希|签名|公钥|地址)["')\]]*(?:[\s:=#(/"']|\bis\b|是|为)*$`)
+	wordList    = regexp.MustCompile(`(?:\d{1,2}[.):]?[ \t]*)?[A-Za-z]{3,8}(?:[\s,;.*•|/-]+(?:\d{1,2}[.):]?\s*)?[A-Za-z]{3,8}){11,}`)
+	word        = regexp.MustCompile(`[A-Za-z]+`)
+	cloudToken  = regexp.MustCompile(`[\w-]{37,}`)
+	cloudSecret = regexp.MustCompile(`[A-Za-z0-9/+]{40,}`)
+)
+
+// fillers lists common words that are not in the BIP-39 list of seed words.
+var fillers = map[string]bool{
+	"the": true, "and": true, "for": true, "your": true, "with": true, "are": true, "not": true, "from": true, "our": true, "was": true,
+	"has": true, "its": true, "but": true, "also": true, "please": true, "them": true, "been": true, "could": true, "which": true, "where": true,
+}
+
+// contextSpans finds strings that are secret only because of the words around
+// them: raw wallet keys, seed phrases, and cloud keys without a prefix.
+func contextSpans(text, lower string, run int) []span {
+	var found []span
+	if (run >= 51 || strings.Contains(text, "[")) && aboutKeys.MatchString(text) {
+		for _, re := range []*regexp.Regexp{longHex, longBase58, byteArray} {
+			for _, m := range re.FindAllStringIndex(text, -1) {
+				if !hashLabel.MatchString(text[max(0, m[0]-32):m[0]]) {
+					found = append(found, span{m[0], m[1]})
+				}
+			}
+		}
+	}
+	if containsAny(lower, []string{"seed", "mnemonic", "phrase", "recovery", "助", "恢复词", "мнемон", "сид"}) && aboutSeeds.MatchString(text) {
+		for _, w := range wordList.FindAllStringIndex(text, -1) {
+			// Prose has words that no seed phrase can contain. They end a phrase.
+			run, n := span{w[0], w[0]}, 0
+			for _, m := range word.FindAllStringIndex(text[w[0]:w[1]], -1) {
+				if start, end := w[0]+m[0], w[0]+m[1]; !fillers[strings.ToLower(text[start:end])] {
+					if n++; n == 1 {
+						run.start = start
+					}
+					run.end = end
+					continue
+				}
+				if n >= 12 {
+					found = append(found, run)
+				}
+				n = 0
+			}
+			if n >= 12 {
+				found = append(found, run)
+			}
+		}
+	}
+	exact := func(re *regexp.Regexp, ok func(string) bool) {
+		for _, m := range re.FindAllStringIndex(text, -1) {
+			if ok(text[m[0]:m[1]]) {
+				found = append(found, span{m[0], m[1]})
+			}
+		}
+	}
+	generated := func(v string) bool {
+		return len(v) == 40 && strings.ContainsFunc(v, isDigit) && strings.ContainsFunc(v, isUpper) && strings.ContainsFunc(v, isLower)
+	}
+	if run >= 37 && strings.Contains(lower, "cloudflare") {
+		exact(cloudToken, func(v string) bool {
+			return generated(v) || len(v) == 37 && strings.Trim(v, "0123456789abcdef") == ""
+		})
+	}
+	if run >= 40 && containsAny(lower, []string{"akia", "asia", "aws"}) {
+		exact(cloudSecret, generated)
+	}
+	return found
+}

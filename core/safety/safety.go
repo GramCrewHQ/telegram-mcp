@@ -1,12 +1,12 @@
-// Package safety flags Telegram text that looks like an attack on the AI
-// reading it: shell commands, attempts to read credentials, prompt injection
-// and forged boundary tags.
+// Package safety decides what of a Telegram text an AI may read. It hides text
+// that looks like an attack on the AI (shell commands, attempts to read
+// credentials, prompt injection, forged boundary tags) and replaces secrets
+// such as passwords and API keys. Start at Filters.Apply; Scan only reports.
 //
-// The check is a fixed list of rules. It runs in this process, calls nothing,
-// stores nothing and always gives the same answer for the same text. It warns
-// the AI and never hides a message. A clean result does not mean a message is
-// safe: text with a new wording or encoding gets through, so everything from
-// Telegram stays untrusted whether or not it is flagged.
+// The checks are fixed lists of rules. They run in this process, call nothing,
+// store nothing and always give the same answer for the same text. A clean
+// result does not mean a message is safe: text with a new wording or encoding
+// gets through, so everything from Telegram stays untrusted, flagged or not.
 package safety
 
 import (
