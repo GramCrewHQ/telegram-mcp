@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -211,7 +213,13 @@ func TestConfigSetAPIRefusesNextToARunningInstance(t *testing.T) {
 
 func TestConfigSetAPIRepairsHalfACredential(t *testing.T) {
 	dir := withoutCredentials(t)
-	if err := os.WriteFile(filepath.Join(dir, config.FileName), []byte(`{"api_id":5,"mcp_token":"tok","mcp_port":47998}`), 0o600); err != nil {
+	ln, err := net.Listen("tcp", "127.0.0.1:0") // a fixed port may be taken by a connection of another program
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	ln.Close()
+	if err := os.WriteFile(filepath.Join(dir, config.FileName), fmt.Appendf(nil, `{"api_id":5,"mcp_token":"tok","mcp_port":%d}`, port), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	run(t, "config", "set-api", "--id", "7", "--hash", testHash)
