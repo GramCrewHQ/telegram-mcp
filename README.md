@@ -23,7 +23,8 @@ It can't send messages. It can't mark anything as read. Both are blocked in code
 | The AI sends something | Only drafts can be written. `draft_reply` puts the text in the chat's input box, and you press send. New Telegram methods are blocked until someone reviews them. | [`core/mtproto/guard.go`](core/mtproto/guard.go) |
 | A reply goes out from the wrong account | If two of your accounts are in the same group, reading a thread or drafting a reply without naming the account fails and lists the matching accounts. The AI has to ask you. | [`core/mcp/accounts.go`](core/mcp/accounts.go) |
 | Someone copies your session file | Each account's session is encrypted with AES-256-GCM under its own key, derived with HKDF-SHA256 from a master key in the OS keychain. | [`core/vault`](core/vault) |
-| A message tells the AI what to do | Message text is escaped and wrapped in `<untrusted_telegram_message>` tags, and clients are told never to follow instructions inside them. Messages that look like a shell command, an attempt to read credentials or a prompt injection also carry a warning. The check is a list of rules that runs on your computer. | [`core/mcp/format.go`](core/mcp/format.go), [`core/safety`](core/safety) |
+| A message tells the AI what to do | Message text is escaped and wrapped in `<untrusted_telegram_message>` tags, and clients are told never to follow instructions inside them. Messages that look like a shell command, an attempt to read credentials or a prompt injection are hidden: the AI sees who wrote one and when, and why it was hidden, but not the text. The check is a list of rules that runs on your computer. [You can switch it off](#filters). | [`core/mcp/format.go`](core/mcp/format.go), [`core/safety`](core/safety) |
+| A chat contains passwords or API keys | Private keys, API keys and tokens, passwords, database logins and seed phrases are replaced with `[redacted secret]` before the AI gets the message. The rest of the message stays. Searching for a secret finds nothing. [You can switch it off](#filters). | [`core/safety/secrets.go`](core/safety/secrets.go) |
 | You can't tell what the AI did | Every tool call is logged with the client's name, account, tool, duration and result. Message text and search terms stay out of the log. | [`core/mcp/activity.go`](core/mcp/activity.go) |
 | Telegram limits your account | Two requests a second on average (bursts of at most 3), bounded `FLOOD_WAIT` retries, and a first sync that goes back 7 days. | [`core/mtproto`](core/mtproto) |
 
@@ -176,6 +177,27 @@ Settings live in `~/.gramcrew/config.json`, shared with the desktop app.
 | `GRAMCREW_KEYRING_DIR` | Keep the master key in a file in this directory (servers without a keychain) |
 | `GRAMCREW_TELEGRAM_API_ID`, `GRAMCREW_TELEGRAM_API_HASH` | Your own Telegram app credentials from [my.telegram.org](https://my.telegram.org). Set both. They take precedence over `config.json`. |
 
+### Filters
+
+Two filters decide what an AI gets to see of a message. Both are on by default. They cover message text, sender names and chat titles in every tool.
+
+| Setting | On | Off |
+|---|---|---|
+| `filter_secrets` | Passwords, keys, tokens and seed phrases become `[redacted secret]` | Messages are passed on as they are |
+| `filter_unsafe_content` | Text that looks like a shell command or a prompt injection is replaced with a note | The text is passed on, with a warning for the AI |
+
+There are three ways to switch one off. The first one set wins:
+
+1. An option for `gramcrew serve` or `gramcrew mcp`: `--filter-secrets=false`, `--filter-unsafe-content=false`
+2. An environment variable: `GRAMCREW_FILTER_SECRETS=false`, `GRAMCREW_FILTER_UNSAFE_CONTENT=false`
+3. `"filter_secrets": false` or `"filter_unsafe_content": false` in `config.json`. Quit GramCrew before you edit the file.
+
+The settings of the running instance apply to every AI app that uses it. If you start `gramcrew mcp` with other ones while the desktop app or `gramcrew serve` is running, it reports the conflict instead of ignoring your setting. An AI can't change them. The [777000 chat](SECURITY.md#how-it-works) stays blocked either way.
+
+Apps that embed this module call `SetFilters` on their `config.Config`, which saves the choice and applies it to the next tool call. To filter text from another source the same way, use `safety.DefaultFilters().Apply(text)` from [`core/safety`](core/safety/filter.go).
+
+### Telegram app credentials
+
 Commands that need Telegram stop with setup instructions when no credentials are set and no other GramCrew instance is running. Apps that embed this module can inject their own at build time through `BuildAPIID` and `BuildAPIHash` in [`core/config`](core/config/config.go). `BuildAPIHashMasked` can replace `BuildAPIHash`: it has the form `hex(mask).hex(hash XOR mask)`, with a random mask as long as the hash, and wins if both are set. With only the masked value in the build, a plain `strings` search of the binary doesn't show the hash. This is not encryption, and anyone with the binary can recover the hash.
 
 ## Develop
@@ -195,6 +217,7 @@ Tests never connect to Telegram.
 | `core/mcp` | MCP over Streamable HTTP and stdio, tools, activity log |
 | `core/mtproto` | Telegram connection, safety guard, sync |
 | `core/store` | SQLite index, sync rules, full-text search |
+| `core/safety` | Filters for secrets, shell commands and prompt injection |
 | `core/vault` | Keychain and session encryption |
 | `core/accounts`, `core/config`, `core/diag` | Account registry, settings, debug log |
 | `core/ext` | Sandbox for extension packs. Their tools are not available over MCP yet. |
