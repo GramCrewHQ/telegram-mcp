@@ -8,16 +8,17 @@ It can't send messages. It can't mark anything as read. Both are blocked in code
 
 ## Local vs Cloud
 
-| Option | Best for | What stays online |
-|---|---|---|
-| **Open-Source Local** ($0, this repo) | Desktop and terminal AI | Runs on your laptop or server. Keep that machine online. |
-| **[GramCrew Cloud](https://gramcrew.com)** ($9/mo Early Bird, coming soon) | Claude and ChatGPT on **iPhone, Android, and the web** | Stays online 24/7 with your laptop closed. No local setup. [Updates on Telegram](https://t.me/GramCrewHQ) |
+| Setup | Where it runs | Clients | Availability |
+|---|---|---|---|
+| **Open-Source Local** (this repo) | Self-hosted on your own computer or server, as a CLI or through the desktop app. Sessions and the message index stay on that machine. | Desktop and terminal MCP clients | While that machine is on |
+| **GramCrew Cloud** ([gramcrew.com](https://gramcrew.com)) | On GramCrew's servers, which hold the Telegram connection for you. | MCP clients on phones and the web | 24/7 |
 
 ## What it protects you from
 
 | Risk | What `gramcrew` does | Code |
 |---|---|---|
 | The AI reads chats it shouldn't | No chat is connected until you connect it. Messages of other chats are never stored or shown to the AI, and the check is part of every SQL query. Sync rules (all DMs, all groups, a Telegram folder) and per-chat exclusions are supported too. | [`core/store/rules.go`](core/store/rules.go) |
+| The AI reads your Telegram login codes | Telegram sends them from its Service Notifications chat (user ID `777000`). That chat is blocked in the code, so neither the All DMs rule nor any allowlist can open it. | [`core/store/service.go`](core/store/service.go), [`core/mtproto/guard.go`](core/mtproto/guard.go) |
 | Unread badges disappear | Read receipts, view counters and "seen" calls are rejected locally. | [`core/mtproto/guard.go`](core/mtproto/guard.go) |
 | The AI sends something | Only drafts can be written. `draft_reply` puts the text in the chat's input box, and you press send. New Telegram methods are blocked until someone reviews them. | [`core/mtproto/guard.go`](core/mtproto/guard.go) |
 | A reply goes out from the wrong account | If two of your accounts are in the same group, reading a thread or drafting a reply without naming the account fails and lists the matching accounts. The AI has to ask you. | [`core/mcp/accounts.go`](core/mcp/accounts.go) |
@@ -34,7 +35,7 @@ Telegram only accepts connections from a registered app. There are two ways to g
 
 ### Option 1: the desktop app, nothing to register
 
-Install GramCrew from [gramcrew.com](https://gramcrew.com), open it and scan the QR code with your phone. It brings its own app registration.
+Install GramCrew from [gramcrew.com](https://gramcrew.com), open it and sign in by scanning the QR code or with your phone number and the 5-digit code Telegram sends you. It brings its own app registration.
 
 If you also install the CLI below, its commands use the desktop app's connection for as long as the app is running. You can skip the credentials.
 
@@ -79,7 +80,7 @@ gramcrew chats                     # IDs and titles, nothing is connected yet
 gramcrew allow 123456789 -100987   # connect exactly these chats
 ```
 
-Can't scan a QR code? `gramcrew login --phone --alias Work` asks for your phone number instead, then for the code Telegram sends you. It only works for numbers that already have a Telegram account.
+Can't scan a QR code? `gramcrew login --phone --alias Work` asks for your phone number instead, then for the 5-digit code Telegram sends you. It only works for numbers that already have a Telegram account.
 
 Then add it to your AI app. For Claude Code:
 
@@ -197,6 +198,16 @@ Tests never connect to Telegram.
 | `core/vault` | Keychain and session encryption |
 | `core/accounts`, `core/config`, `core/diag` | Account registry, settings, debug log |
 | `core/ext` | Sandbox for extension packs. Their tools are not available over MCP yet. |
+
+## About GramCrew
+
+GramCrew maintains this repository, the open-source core that connects Telegram to MCP clients on your own computer. It is an independent project, not affiliated with or endorsed by Telegram, Anthropic or OpenAI.
+
+- Website: [gramcrew.com](https://gramcrew.com)
+- Desktop app: [gramcrew.com/download](https://gramcrew.com/download)
+- Security docs: [gramcrew.com/docs/security](https://gramcrew.com/docs/security)
+- Bugs and ideas: [GitHub Issues](https://github.com/GramCrewHQ/telegram-mcp/issues)
+- Community: [@GramCrewHQ on Telegram](https://t.me/GramCrewHQ) and [on X](https://x.com/GramCrewHQ)
 
 ## License
 

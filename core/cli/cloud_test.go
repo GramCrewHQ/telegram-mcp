@@ -8,7 +8,7 @@ import (
 
 func TestStatusCloudHint(t *testing.T) {
 	t.Setenv("GRAMCREW_HOME", t.TempDir())
-	const hint = "Need Telegram on your phone while your laptop is closed? Early Bird Cloud: https://gramcrew.com"
+	const hint = "For 24/7 access from a phone or the web, see https://gramcrew.com"
 	if out := run(t, "status"); !strings.HasSuffix(out, "\n"+hint+"\n") || strings.Count(out, hint) != 1 {
 		t.Errorf("unexpected status output %q", out)
 	}

@@ -31,7 +31,7 @@ import (
 // EnvKeyringDir switches `serve` to a file keyring (no system keychain).
 const EnvKeyringDir = "GRAMCREW_KEYRING_DIR"
 
-const cloudHint = "Need Telegram on your phone while your laptop is closed? Early Bird Cloud: https://gramcrew.com"
+const cloudHint = "For 24/7 access from a phone or the web, see https://gramcrew.com"
 
 const usage = `GramCrew: connect Telegram to your own AI.
 

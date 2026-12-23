@@ -24,6 +24,8 @@ gramcrew chats                     # IDs and titles, nothing is connected yet
 gramcrew allow 123456789 -100987   # connect exactly these chats
 ```
 
+Can't scan a QR code? `gramcrew login --phone --alias Work` signs you in with your phone number and the 5-digit code Telegram sends you.
+
 Don't want to register anything? The [desktop app](https://gramcrew.com/download) brings its own registration. While it runs, you can skip the first three commands.
 
 Add it to Claude Code:
@@ -45,6 +47,7 @@ For Claude Desktop and most other clients, add this to the MCP settings:
 ## Safety guardrails
 
 - **You pick the chats.** No chat is connected until you connect it. Messages of other chats are never stored or shown to the AI.
+- **Login codes stay private.** Telegram's Service Notifications chat (user ID `777000`) is blocked in the code, and no setting can open it.
 - **Unread badges stay.** Read receipts, view counters and "seen" calls are rejected locally.
 - **Drafts only.** `draft_reply` puts the text in the chat's input box, and you press send.
 - **No mixed-up accounts.** If a chat exists in two of your accounts, the AI has to ask which one you mean.
@@ -55,10 +58,10 @@ For Claude Desktop and most other clients, add this to the MCP settings:
 
 ## Local vs Cloud
 
-| Option | Best for | What stays online |
-|---|---|---|
-| **Open-Source Local** ($0, this package) | Desktop and terminal AI | Runs on your laptop or server. Keep that machine online. |
-| **[GramCrew Cloud](https://gramcrew.com)** ($9/mo Early Bird, coming soon) | Claude and ChatGPT on **iPhone, Android, and the web** | Stays online 24/7 with your laptop closed. No local setup. [Updates on Telegram](https://t.me/GramCrewHQ) |
+| Setup | Where it runs | Clients | Availability |
+|---|---|---|---|
+| **Open-Source Local** (this package) | Self-hosted on your own computer or server, as a CLI or through the desktop app. Sessions and the message index stay on that machine. | Desktop and terminal MCP clients | While that machine is on |
+| **GramCrew Cloud** ([gramcrew.com](https://gramcrew.com)) | On GramCrew's servers, which hold the Telegram connection for you. | MCP clients on phones and the web | 24/7 |
 
 ## What this package does
 
