@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -384,6 +385,12 @@ var msgSelect = `SELECT m.chat_id, m.msg_id, m.sender_id, m.sender_name, m.date,
 	FROM messages m JOIN chats c ON c.id = m.chat_id AND ` + syncedSQL
 
 func (s *Store) queryMessages(ctx context.Context, q string, args ...any) ([]Message, error) {
+	return s.collect(ctx, 0, nil, q, args...)
+}
+
+// collect reads the messages keep accepts (nil: all) until it has limit of
+// them (0: no limit).
+func (s *Store) collect(ctx context.Context, limit int, keep func(Message) bool, q string, args ...any) ([]Message, error) {
 	rows, err := s.db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
@@ -399,7 +406,12 @@ func (s *Store) queryMessages(ctx context.Context, q string, args ...any) ([]Mes
 		}
 		m.Date = fromUnix(date)
 		m.Outgoing = outgoing == 1
-		out = append(out, m)
+		if keep != nil && !keep(m) {
+			continue
+		}
+		if out = append(out, m); len(out) == limit {
+			break
+		}
 	}
 	return out, rows.Err()
 }
@@ -438,10 +450,16 @@ var ErrEmptyQuery = errors.New("store: empty search query")
 // interpreted as FTS5 syntax: every token is quoted. Tokens shorter than the
 // trigram size fall back to an escaped LIKE filter (useful for 2-char CJK words).
 func (s *Store) Search(ctx context.Context, query string, chatID int64, limit int) ([]Message, error) {
+	return s.SearchFunc(ctx, query, chatID, limit, nil)
+}
+
+// SearchFunc is Search for the messages that keep accepts, up to limit of
+// them. nil accepts all.
+func (s *Store) SearchFunc(ctx context.Context, query string, chatID int64, limit int, keep func(Message) bool) ([]Message, error) {
 	if chatID == TelegramServiceNotificationsUserID {
 		return nil, ErrServiceNotifications
 	}
-	tokens := tokenize(query)
+	tokens := SearchWords(query)
 	if len(tokens) == 0 {
 		return nil, ErrEmptyQuery
 	}
@@ -464,12 +482,19 @@ func (s *Store) Search(ctx context.Context, query string, chatID int64, limit in
 		q += ` AND m.chat_id = ?`
 		args = append(args, chatID)
 	}
-	q += ` ORDER BY m.date DESC, m.msg_id DESC LIMIT ?`
-	args = append(args, ClampLimit(limit))
-	return s.queryMessages(ctx, q, args...)
+	limit = ClampLimit(limit)
+	q += ` ORDER BY m.date DESC, m.msg_id DESC`
+	out, err := s.queryMessages(ctx, q+` LIMIT ?`, append(slices.Clone(args), limit)...)
+	if err != nil || keep == nil || !slices.ContainsFunc(out, func(m Message) bool { return !keep(m) }) {
+		return out, err
+	}
+	// Rare: look further back to fill the places of those left out.
+	return s.collect(ctx, limit, keep, q, args...)
 }
 
-func tokenize(q string) []string {
+// SearchWords are the words of q that Search looks for; it ignores the rest of
+// a very long query.
+func SearchWords(q string) []string {
 	if utf8.RuneCountInString(q) > maxQueryRunes {
 		q = string([]rune(q)[:maxQueryRunes])
 	}
