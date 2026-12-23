@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -13,32 +14,69 @@ import (
 // untrusted boundary tags.
 func escape(s string) string { return safety.Escape(s, safety.Scan(s)) }
 
-// warningAttrs renders the attributes of a flagged element, "" when nothing
-// was found. They sit outside the untrusted text, which can't forge them
-// because its quotes are escaped.
-func warningAttrs(found safety.Categories) string {
-	if found == 0 {
-		return ""
+// noticeFor tells the AI how to treat flagged content.
+func noticeFor(hidden bool) string {
+	if hidden {
+		return safety.HiddenNotice
 	}
-	return fmt.Sprintf(` warning="%s" categories="%s" notice="%s"`, safety.Warning, found, safety.Notice)
+	return safety.Notice
+}
+
+// safetyAttrs renders what the checks found in the texts of an element, ""
+// when that is nothing. The attributes sit outside the untrusted text, which
+// can't forge them because its quotes are escaped.
+func safetyAttrs(parts ...safety.Filtered) (found safety.Categories, attrs string) {
+	hidden, secrets := false, 0
+	for _, p := range parts {
+		found |= p.Found
+		hidden = hidden || p.Hidden
+		secrets += p.Secrets
+	}
+	if found != 0 {
+		attrs = fmt.Sprintf(` warning="%s" categories="%s" notice="%s"`, safety.Warning, found, noticeFor(hidden))
+	}
+	if secrets > 0 {
+		attrs += fmt.Sprintf(` secrets_redacted="%d"`, secrets)
+	}
+	return found, attrs
 }
 
 // writeMessage is the only way message text (captions included) reaches a
 // tool result.
-func writeMessage(b *strings.Builder, m store.Message, attrs string) {
-	found := safety.Scan(m.Text, m.SenderName, m.ChatTitle)
+func writeMessage(b *strings.Builder, f safety.Filters, m store.Message, attrs string) {
+	text, from, chat := f.Apply(m.Text), f.Apply(m.SenderName), f.Apply(m.ChatTitle)
+	found, checks := safetyAttrs(text, from, chat)
 	fmt.Fprintf(b, "<untrusted_telegram_message chat_id=\"%d\" chat=\"%s\" message_id=\"%d\" from=\"%s\" date=\"%s\"%s%s>\n%s\n</untrusted_telegram_message>\n",
-		m.ChatID, safety.Escape(m.ChatTitle, found), m.ID, safety.Escape(m.SenderName, found), m.Date.UTC().Format(time.RFC3339), attrs, warningAttrs(found), safety.Escape(m.Text, found))
+		m.ChatID, chat.Escape(found), m.ID, from.Escape(found), m.Date.UTC().Format(time.RFC3339), attrs, checks, text.Escape(found))
 }
 
-func formatMessages(header string, msgs []store.Message) string {
+func formatMessages(f safety.Filters, header string, msgs []store.Message) string {
 	var b strings.Builder
 	b.WriteString(header)
 	b.WriteString("\n")
 	b.WriteString(UntrustedNotice)
 	b.WriteString("\n")
 	for _, m := range msgs {
-		writeMessage(&b, m, "")
+		writeMessage(&b, f, m, "")
 	}
 	return b.String()
+}
+
+// searchable keeps the hits whose words are still there without the secrets.
+// Otherwise an AI could spell a secret out by searching for its beginnings.
+func searchable(f safety.Filters, query string) func(store.Message) bool {
+	if !f.Secrets {
+		return nil
+	}
+	words := store.SearchWords(query)
+	only := safety.Filters{Secrets: true} // also behind a text that is hidden as a whole
+	return func(m store.Message) bool {
+		r := only.Apply(m.Text)
+		if r.Secrets == 0 {
+			return true
+		}
+		// A word must not reach across a placeholder or match one.
+		text := strings.ToLower(strings.ReplaceAll(r.Text, safety.SecretPlaceholder, "\x00"))
+		return !slices.ContainsFunc(words, func(w string) bool { return !strings.Contains(text, strings.ToLower(w)) })
+	}
 }

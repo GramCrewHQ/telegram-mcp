@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/GramCrewHQ/telegram-mcp/core/config"
+	"github.com/GramCrewHQ/telegram-mcp/core/safety"
 	"github.com/GramCrewHQ/telegram-mcp/core/store"
 )
 
@@ -36,6 +37,19 @@ func setup(t *testing.T) (*Server, *store.Store, *fakeDrafter) {
 
 func setupWith(t *testing.T, needsLogin func() bool) (*Server, *store.Store, *fakeDrafter) {
 	t.Helper()
+	return setupDeps(t, needsLogin, nil)
+}
+
+// setupFilters starts with the filters off; set changes them on the fly.
+func setupFilters(t *testing.T) (s *Server, st *store.Store, dr *fakeDrafter, set func(safety.Filters)) {
+	t.Helper()
+	var f safety.Filters
+	s, st, dr = setupDeps(t, nil, func() safety.Filters { return f })
+	return s, st, dr, func(next safety.Filters) { f = next }
+}
+
+func setupDeps(t *testing.T, needsLogin func() bool, filters func() safety.Filters) (*Server, *store.Store, *fakeDrafter) {
+	t.Helper()
 	st, err := store.Open(filepath.Join(t.TempDir(), "i.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -53,7 +67,7 @@ func setupWith(t *testing.T, needsLogin func() bool) (*Server, *store.Store, *fa
 			return nil
 		}
 		return []Account{{Info: config.Account{ID: 1, Enabled: true}, Store: st, Drafter: func() (Drafter, error) { return dr, nil }}}
-	}, Now: func() time.Time { return now }})
+	}, Now: func() time.Time { return now }, Filters: filters})
 	if err != nil {
 		t.Fatal(err)
 	}
