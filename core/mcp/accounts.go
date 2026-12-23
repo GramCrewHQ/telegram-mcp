@@ -138,6 +138,9 @@ func noteAccount(ctx context.Context, a Account) {
 }
 
 func (t tools) resolve(ctx context.Context, sel selector, chatID int64, unique bool) ([]Account, error) {
+	if chatID == store.TelegramServiceNotificationsUserID {
+		return nil, store.ErrServiceNotifications
+	}
 	var enabled, matches []Account
 	for _, a := range t.d.Accounts() {
 		if !a.Info.Enabled {

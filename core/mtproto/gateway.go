@@ -135,6 +135,10 @@ func (g *Gateway) Dialogs(ctx context.Context, max int) ([]store.Chat, error) {
 				continue
 			}
 			seen[c.ID] = true
+			if c.ID == store.TelegramServiceNotificationsUserID {
+				added++ // not listed, but the next page may start here
+				continue
+			}
 			if pi, ok := dialogInfo(e, d, g.now()); ok {
 				peers[c.ID] = pi
 			}
@@ -414,7 +418,25 @@ func (e entities) senderName(m *tg.Message) (int64, string) {
 	return 0, ""
 }
 
+// fromService reports whether a message was written by Telegram's service
+// account, or is a forwarded copy of such a message: a login code stays a login
+// code in another chat.
+func fromService(m *tg.Message) bool {
+	fwd, _ := m.GetFwdFrom()
+	for _, p := range []tg.PeerClass{m.PeerID, m.SavedPeerID, m.FromID, fwd.FromID, fwd.SavedFromPeer, fwd.SavedFromID} {
+		if peerID(p) == store.TelegramServiceNotificationsUserID {
+			return true
+		}
+	}
+	return false
+}
+
+// message converts a message for the index. Every path into it (history, missed
+// and live messages) comes through here.
 func (e entities) message(m *tg.Message) (store.Message, bool) {
+	if fromService(m) {
+		return store.Message{}, false
+	}
 	text := m.Message
 	if text == "" {
 		if m.Media == nil {

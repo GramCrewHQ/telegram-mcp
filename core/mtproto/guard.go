@@ -2,6 +2,7 @@
 //
 //   - Guard: read receipts, view counters and every "send" style call are
 //     rejected locally, before any byte goes to Telegram.
+//     So is every request about the chat with Telegram's login codes.
 //   - RateLimit: 2 requests a second with bursts of up to 3 (token bucket).
 //   - FloodWait: honours FLOOD_WAIT with bounded retries.
 //
@@ -22,6 +23,8 @@ import (
 	"github.com/gotd/td/telegram"
 	"github.com/gotd/td/tg"
 	"github.com/gotd/td/tgerr"
+
+	"github.com/GramCrewHQ/telegram-mcp/core/store"
 )
 
 // ErrForbiddenReadReceipt is returned for any call that would mark messages
@@ -63,6 +66,14 @@ var readVerbs = []string{"get", "search", "check", "resolve"}
 // a bot button or send a query to a bot).
 var sideEffectReads = map[string]bool{"messages.getBotCallbackAnswer": true, "messages.getInlineBotResults": true}
 
+// unscopedReads return messages without naming one chat in Peer, so check can't
+// tell whether they reach the chat with the login codes. GramCrew needs none of
+// them. (messages.getDialogs is needed; Gateway.Dialogs drops that chat.)
+var unscopedReads = map[string]bool{
+	"messages.searchGlobal": true, "messages.getMessages": true,
+	"messages.getPeerDialogs": true, "messages.getPinnedDialogs": true,
+}
+
 // readReceiptActions mark things as read/seen; everything else not allowed is
 // treated as a write.
 var readReceiptPrefixes = []string{"read", "incrementStoryViews", "viewSponsored"}
@@ -88,7 +99,25 @@ func check(input bin.Encoder) error {
 	if v, ok := input.(*tg.MessagesGetMessagesViewsRequest); ok && v.Increment {
 		return fmt.Errorf("%w (%s increment)", ErrForbiddenReadReceipt, name)
 	}
+	if r, ok := input.(interface{ GetPeer() tg.InputPeerClass }); ok && isServicePeer(r.GetPeer()) {
+		return fmt.Errorf("%w (%s)", store.ErrServiceNotifications, name)
+	}
+	if unscopedReads[name] {
+		return fmt.Errorf("%w (%s reads across chats)", store.ErrServiceNotifications, name)
+	}
 	return Policy(name)
+}
+
+// isServicePeer reports whether a request is about the chat that holds
+// Telegram's login codes.
+func isServicePeer(p tg.InputPeerClass) bool {
+	switch v := p.(type) {
+	case *tg.InputPeerUser:
+		return MarkUser(v.UserID) == store.TelegramServiceNotificationsUserID
+	case *tg.InputPeerUserFromMessage:
+		return MarkUser(v.UserID) == store.TelegramServiceNotificationsUserID
+	}
+	return false
 }
 
 // Policy decides for a method name such as "messages.readHistory".

@@ -46,8 +46,8 @@ func (r SyncRules) RulesActive() bool {
 
 func (r SyncRules) normalized() SyncRules {
 	r.AutoFolderIDs = sortedUnique(r.AutoFolderIDs)
-	r.ManualIncludeIDs = sortedUnique(r.ManualIncludeIDs)
-	r.ManualExcludeIDs = sortedUnique(r.ManualExcludeIDs)
+	r.ManualIncludeIDs = without(sortedUnique(r.ManualIncludeIDs), TelegramServiceNotificationsUserID)
+	r.ManualExcludeIDs = without(sortedUnique(r.ManualExcludeIDs), TelegramServiceNotificationsUserID)
 	return r
 }
 
@@ -77,6 +77,9 @@ func (r SyncRules) matched(kind string, folders map[int]bool) bool {
 
 // source applies the rules to one chat.
 func (r SyncRules) source(id int64, kind string, folders map[int]bool) string {
+	if id == TelegramServiceNotificationsUserID {
+		return SourceNone
+	}
 	if r.matched(kind, folders) {
 		if slices.Contains(r.ManualExcludeIDs, id) {
 			return SourceExcluded
@@ -119,6 +122,9 @@ func loadRules(ctx context.Context, q querier) (SyncRules, error) {
 // SetSyncRules replaces every rule and list, then applies them.
 func (s *Store) SetSyncRules(ctx context.Context, r SyncRules) (SyncRules, error) {
 	return s.editRules(ctx, func(tx *sql.Tx, old *SyncRules) error {
+		if slices.Contains(r.ManualIncludeIDs, TelegramServiceNotificationsUserID) {
+			return ErrServiceNotifications
+		}
 		*old = r
 		return nil
 	})
@@ -142,6 +148,12 @@ func (s *Store) SetChatsSync(ctx context.Context, ids []int64, on bool) (SyncRul
 			return err
 		}
 		for _, id := range ids {
+			if id == TelegramServiceNotificationsUserID {
+				if on {
+					return ErrServiceNotifications
+				}
+				continue // never on
+			}
 			var kind string
 			err := tx.QueryRowContext(ctx, `SELECT kind FROM chats WHERE id = ?`, id).Scan(&kind)
 			if errors.Is(err, sql.ErrNoRows) {
@@ -177,6 +189,9 @@ func without(ids []int64, id int64) []int64 {
 func (s *Store) SetSelected(ctx context.Context, ids []int64) error {
 	_, err := s.editRules(ctx, func(tx *sql.Tx, r *SyncRules) error {
 		for _, id := range ids {
+			if id == TelegramServiceNotificationsUserID {
+				return ErrServiceNotifications
+			}
 			var one int
 			if err := tx.QueryRowContext(ctx, `SELECT 1 FROM chats WHERE id = ?`, id).Scan(&one); err != nil {
 				return fmt.Errorf("store: unknown chat %d", id)
@@ -294,10 +309,10 @@ func applyRules(ctx context.Context, tx *sql.Tx) error {
 	if len(changed) == 0 {
 		return nil
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM messages WHERE chat_id NOT IN (SELECT id FROM chats WHERE selected = 1)`); err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM messages WHERE chat_id NOT IN (SELECT id FROM chats WHERE `+syncedSQL+`)`); err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `DELETE FROM cursors WHERE chat_id NOT IN (SELECT id FROM chats WHERE selected = 1)`)
+	_, err = tx.ExecContext(ctx, `DELETE FROM cursors WHERE chat_id NOT IN (SELECT id FROM chats WHERE `+syncedSQL+`)`)
 	return err
 }
 
@@ -314,6 +329,9 @@ func (s *Store) SetFolderMembers(ctx context.Context, members map[int][]int64) e
 	}
 	for f, ids := range members {
 		for _, id := range ids {
+			if id == TelegramServiceNotificationsUserID {
+				continue
+			}
 			if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO folder_chats(folder_id, chat_id) VALUES (?, ?)`, f, id); err != nil {
 				return err
 			}
@@ -349,6 +367,9 @@ func (s *Store) FolderChatIDs(ctx context.Context, folder int) ([]int64, error) 
 func (s *Store) EnsureChat(ctx context.Context, c Chat) (bool, error) {
 	if c.ID == 0 || !validKind(c.Kind) {
 		return false, fmt.Errorf("store: invalid chat %d/%q", c.ID, c.Kind)
+	}
+	if c.ID == TelegramServiceNotificationsUserID {
+		return false, nil
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {

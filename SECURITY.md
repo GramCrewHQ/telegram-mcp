@@ -22,6 +22,8 @@ We fix security problems in the latest release.
 
 **Allowlist.** Every query that returns messages requires the chat to be connected. Disconnecting a chat deletes its indexed messages.
 
+**Login codes.** Telegram sends login codes and new-device alerts from its service account (user ID 777000). That chat is blocked in the code and no setting can open it: not "all DMs", not a folder and not `gramcrew allow 777000`. It is left out of every list and unread count, its messages are never stored, and the guard rejects requests for its history and drafts to it. What an older version stored is deleted on the next start. Copies of its messages that you forward to a connected chat are skipped too, but a code that someone types or pastes into a chat is ordinary text.
+
 **Local access.** The MCP endpoint and the daemon API listen on `127.0.0.1` only and require separate 256-bit bearer tokens. The MCP token in `config.json` stays the same so that AI apps keep working. The daemon token in `daemon.json` changes on every start, and only it gives access to the full chat list. Both files have mode `0600`. The CLI rejects a `daemon.json` that points to another machine and, on macOS and Linux, one that belongs to another user or is readable by others. It sends the token only while the lock shows that a GramCrew process is alive.
 
 **Prompt injection.** Tool results mark message text as untrusted data and escape it so that it can't close its own wrapper. This lowers the risk, but a model can still be fooled. The limits above hold even then: it can't send, and it can't read chats you didn't connect.

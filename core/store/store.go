@@ -168,6 +168,10 @@ func Open(path string) (*Store, error) {
 		_ = s.Close()
 		return nil, fmt.Errorf("store: migrate sync rules: %w", err)
 	}
+	if err := purgeServiceNotifications(s.db); err != nil {
+		_ = s.Close()
+		return nil, fmt.Errorf("store: remove service notifications: %w", err)
+	}
 	return s, nil
 }
 
@@ -232,6 +236,9 @@ func (s *Store) UpsertChats(ctx context.Context, chats []Chat) error {
 		if c.ID == 0 || !validKind(c.Kind) {
 			return fmt.Errorf("store: invalid chat %d/%q", c.ID, c.Kind)
 		}
+		if c.ID == TelegramServiceNotificationsUserID {
+			continue
+		}
 		if _, err := stmt.ExecContext(ctx, c.ID, c.Kind, c.Title, c.Username, c.AccessHash, c.UnreadCount, unix(c.LastMessageAt), c.TopMsgID); err != nil {
 			return err
 		}
@@ -274,10 +281,10 @@ func (s *Store) queryChats(ctx context.Context, where string, args ...any) ([]Ch
 	return out, rows.Err()
 }
 
-// ListChats returns every known chat (selected or not), newest activity
-// first, with LiveOnly filled in.
+// ListChats returns every known chat (selected or not, but never Telegram's
+// service notifications), newest activity first, with LiveOnly filled in.
 func (s *Store) ListChats(ctx context.Context) ([]Chat, error) {
-	chats, err := s.queryChats(ctx, "")
+	chats, err := s.queryChats(ctx, "WHERE "+notServiceSQL)
 	if err != nil {
 		return nil, err
 	}
@@ -290,12 +297,15 @@ func (s *Store) ListChats(ctx context.Context) ([]Chat, error) {
 
 // SelectedChats returns only allowlisted chats. Never nil.
 func (s *Store) SelectedChats(ctx context.Context) ([]Chat, error) {
-	return s.queryChats(ctx, "WHERE selected = 1")
+	return s.queryChats(ctx, "WHERE "+syncedSQL)
 }
 
 // SelectedChat returns an allowlisted chat or ErrNotFound.
 func (s *Store) SelectedChat(ctx context.Context, id int64) (Chat, error) {
-	c, err := scanChat(s.db.QueryRowContext(ctx, `SELECT `+chatCols+` FROM chats WHERE id = ? AND selected = 1`, id))
+	if id == TelegramServiceNotificationsUserID {
+		return Chat{}, ErrServiceNotifications
+	}
+	c, err := scanChat(s.db.QueryRowContext(ctx, `SELECT `+chatCols+` FROM chats WHERE id = ? AND `+syncedSQL, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Chat{}, ErrNotFound
 	}
@@ -322,7 +332,7 @@ func (s *Store) InsertMessages(ctx context.Context, msgs []Message) (int, error)
 
 func insertMessages(ctx context.Context, tx *sql.Tx, msgs []Message) (int, error) {
 	stmt, err := tx.PrepareContext(ctx, `INSERT OR IGNORE INTO messages(chat_id, msg_id, sender_id, sender_name, date, text, outgoing)
-		SELECT ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM chats WHERE id = ? AND selected = 1)`)
+		SELECT ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM chats WHERE id = ? AND `+syncedSQL+`)`)
 	if err != nil {
 		return 0, err
 	}
@@ -370,8 +380,8 @@ func (s *Store) SaveHistory(ctx context.Context, resets int, chatID int64, from 
 	return n, tx.Commit()
 }
 
-const msgSelect = `SELECT m.chat_id, m.msg_id, m.sender_id, m.sender_name, m.date, m.text, m.outgoing, c.title
-	FROM messages m JOIN chats c ON c.id = m.chat_id AND c.selected = 1`
+var msgSelect = `SELECT m.chat_id, m.msg_id, m.sender_id, m.sender_name, m.date, m.text, m.outgoing, c.title
+	FROM messages m JOIN chats c ON c.id = m.chat_id AND ` + syncedSQL
 
 func (s *Store) queryMessages(ctx context.Context, q string, args ...any) ([]Message, error) {
 	rows, err := s.db.QueryContext(ctx, q, args...)
@@ -408,6 +418,9 @@ func ClampLimit(limit int) int {
 // Recent returns messages since t (newest first). chatID 0 means all
 // allowlisted chats.
 func (s *Store) Recent(ctx context.Context, chatID int64, since time.Time, limit int) ([]Message, error) {
+	if chatID == TelegramServiceNotificationsUserID {
+		return nil, ErrServiceNotifications
+	}
 	q := msgSelect + ` WHERE m.date >= ?`
 	args := []any{unix(since)}
 	if chatID != 0 {
@@ -425,6 +438,9 @@ var ErrEmptyQuery = errors.New("store: empty search query")
 // interpreted as FTS5 syntax: every token is quoted. Tokens shorter than the
 // trigram size fall back to an escaped LIKE filter (useful for 2-char CJK words).
 func (s *Store) Search(ctx context.Context, query string, chatID int64, limit int) ([]Message, error) {
+	if chatID == TelegramServiceNotificationsUserID {
+		return nil, ErrServiceNotifications
+	}
 	tokens := tokenize(query)
 	if len(tokens) == 0 {
 		return nil, ErrEmptyQuery
@@ -482,8 +498,8 @@ func cursor(ctx context.Context, q querier, chatID int64) (int, error) {
 	return top, err
 }
 
-const setCursorSQL = `INSERT INTO cursors(chat_id, top_msg_id)
-		SELECT ?, ? WHERE EXISTS (SELECT 1 FROM chats WHERE id = ? AND selected = 1)
+var setCursorSQL = `INSERT INTO cursors(chat_id, top_msg_id)
+		SELECT ?, ? WHERE EXISTS (SELECT 1 FROM chats WHERE id = ? AND ` + syncedSQL + `)
 		ON CONFLICT(chat_id) DO UPDATE SET top_msg_id = max(top_msg_id, excluded.top_msg_id)`
 
 // SetCursor records progress for an allowlisted chat (never moves backwards).
