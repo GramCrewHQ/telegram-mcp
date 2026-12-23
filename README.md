@@ -1,5 +1,7 @@
 # telegram-mcp
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-gramcrewhq-telegram-mcp-736bbe3a/badge.svg)](https://www.tensorblock.co/mcp/servers/github-gramcrewhq-telegram-mcp-736bbe3a)
+
 **Local-First Safe Multi-Account Telegram MCP Gateway**
 
 `gramcrew` is a single Go binary that lets Claude, or any other MCP client, read and search the Telegram chats you choose and save reply drafts in them. It signs in as you, runs on your computer and keeps everything there. There is no GramCrew server in between.
