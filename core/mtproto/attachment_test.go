@@ -93,3 +93,16 @@ func TestReadAttachmentThroughTheGuard(t *testing.T) {
 		t.Errorf("service chat: %v", err)
 	}
 }
+
+func TestMessagesCarryTheirAttachment(t *testing.T) {
+	media := &tg.MessageMediaDocument{}
+	media.SetDocument(&tg.Document{MimeType: "application/pdf", Size: 9, Attributes: []tg.DocumentAttributeClass{&tg.DocumentAttributeFilename{FileName: "Q3.pdf"}}})
+	for text, want := range map[string]string{"": "[attachment]", "the quote": "the quote"} {
+		m := &tg.Message{ID: 1, PeerID: &tg.PeerUser{UserID: 1}, Message: text}
+		m.SetMedia(media)
+		got, ok := MessageFromUpdate(tg.Entities{}, m)
+		if !ok || got.Text != want || got.Attachment == nil || *got.Attachment != (attach.Info{Kind: "file", Name: "Q3.pdf", MIME: "application/pdf", Size: 9}) {
+			t.Errorf("%q: %+v", text, got)
+		}
+	}
+}

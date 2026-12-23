@@ -451,5 +451,6 @@ func (e entities) message(m *tg.Message) (store.Message, bool) {
 		Date:       time.Unix(int64(m.Date), 0).UTC(),
 		Text:       text,
 		Outgoing:   m.Out,
+		Attachment: attach.Describe(m),
 	}, true
 }

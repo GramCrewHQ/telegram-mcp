@@ -9,6 +9,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
@@ -18,6 +19,8 @@ import (
 	"unicode/utf8"
 
 	_ "modernc.org/sqlite" // pure-Go SQLite driver (no CGo)
+
+	"github.com/GramCrewHQ/telegram-mcp/core/attach"
 )
 
 // Chat kinds.
@@ -74,6 +77,8 @@ type Message struct {
 	Text       string    `json:"text"`
 	Outgoing   bool      `json:"outgoing,omitempty"`
 	ChatTitle  string    `json:"chat_title,omitempty"` // filled on reads
+	// Attachment says what file came with the message. The file is not stored.
+	Attachment *attach.Info `json:"attachment,omitempty"`
 }
 
 // Store wraps the SQLite database.
@@ -110,6 +115,7 @@ CREATE TABLE IF NOT EXISTS messages (
 	date INTEGER NOT NULL,
 	text TEXT NOT NULL,
 	outgoing INTEGER NOT NULL DEFAULT 0,
+	attachment TEXT NOT NULL DEFAULT '',
 	UNIQUE(chat_id, msg_id)
 );
 CREATE INDEX IF NOT EXISTS messages_chat_date ON messages(chat_id, date DESC);
@@ -164,6 +170,11 @@ func Open(path string) (*Store, error) {
 	if err := addColumn(s.db, "chats", "top_msg_id", `INTEGER NOT NULL DEFAULT 0`); err != nil {
 		_ = s.Close()
 		return nil, fmt.Errorf("store: migrate chats: %w", err)
+	}
+	// UseWindow has the chats read once more to fill it in.
+	if err := addColumn(s.db, "messages", "attachment", `TEXT NOT NULL DEFAULT ''`); err != nil {
+		_ = s.Close()
+		return nil, fmt.Errorf("store: migrate messages: %w", err)
 	}
 	if err := migrateRules(s.db); err != nil {
 		_ = s.Close()
@@ -331,16 +342,27 @@ func (s *Store) InsertMessages(ctx context.Context, msgs []Message) (int, error)
 	return n, tx.Commit()
 }
 
+// insertMessages keeps a message that is already there, but adds the attachment
+// that an older version didn't store. Such a row counts as written.
 func insertMessages(ctx context.Context, tx *sql.Tx, msgs []Message) (int, error) {
-	stmt, err := tx.PrepareContext(ctx, `INSERT OR IGNORE INTO messages(chat_id, msg_id, sender_id, sender_name, date, text, outgoing)
-		SELECT ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM chats WHERE id = ? AND `+syncedSQL+`)`)
+	stmt, err := tx.PrepareContext(ctx, `INSERT INTO messages(chat_id, msg_id, sender_id, sender_name, date, text, outgoing, attachment)
+		SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM chats WHERE id = ? AND `+syncedSQL+`)
+		ON CONFLICT(chat_id, msg_id) DO UPDATE SET attachment = excluded.attachment WHERE messages.attachment = '' AND excluded.attachment != ''`)
 	if err != nil {
 		return 0, err
 	}
 	defer stmt.Close()
 	n := 0
 	for _, m := range msgs {
-		res, err := stmt.ExecContext(ctx, m.ChatID, m.ID, m.SenderID, m.SenderName, unix(m.Date), m.Text, boolInt(m.Outgoing), m.ChatID)
+		attachment := ""
+		if m.Attachment != nil {
+			b, err := json.Marshal(m.Attachment)
+			if err != nil {
+				return 0, err
+			}
+			attachment = string(b)
+		}
+		res, err := stmt.ExecContext(ctx, m.ChatID, m.ID, m.SenderID, m.SenderName, unix(m.Date), m.Text, boolInt(m.Outgoing), attachment, m.ChatID)
 		if err != nil {
 			return 0, err
 		}
@@ -381,7 +403,7 @@ func (s *Store) SaveHistory(ctx context.Context, resets int, chatID int64, from 
 	return n, tx.Commit()
 }
 
-var msgSelect = `SELECT m.chat_id, m.msg_id, m.sender_id, m.sender_name, m.date, m.text, m.outgoing, c.title
+var msgSelect = `SELECT m.chat_id, m.msg_id, m.sender_id, m.sender_name, m.date, m.text, m.outgoing, m.attachment, c.title
 	FROM messages m JOIN chats c ON c.id = m.chat_id AND ` + syncedSQL
 
 func (s *Store) queryMessages(ctx context.Context, q string, args ...any) ([]Message, error) {
@@ -401,8 +423,14 @@ func (s *Store) collect(ctx context.Context, limit int, keep func(Message) bool,
 		var m Message
 		var date int64
 		var outgoing int
-		if err := rows.Scan(&m.ChatID, &m.ID, &m.SenderID, &m.SenderName, &date, &m.Text, &outgoing, &m.ChatTitle); err != nil {
+		var attachment string
+		if err := rows.Scan(&m.ChatID, &m.ID, &m.SenderID, &m.SenderName, &date, &m.Text, &outgoing, &attachment, &m.ChatTitle); err != nil {
 			return nil, err
+		}
+		if attachment != "" {
+			if err := json.Unmarshal([]byte(attachment), &m.Attachment); err != nil {
+				return nil, fmt.Errorf("store: attachment of message %d: %w", m.ID, err)
+			}
 		}
 		m.Date = fromUnix(date)
 		m.Outgoing = outgoing == 1
@@ -542,6 +570,11 @@ func (s *Store) ResetCursors(ctx context.Context) error {
 
 const metaWindow = "sync.window"
 
+// indexed is part of the recorded window and stands for what is kept of a
+// message. An index that an older version wrote, also in between, lacks some of
+// it, so its chats are read again. Change it when messages get another field.
+const indexed = " +attachments"
+
 // UseWindow records the history window the cursors are read with and forgets
 // them if it was another one, or not recorded yet (an older version may have
 // missed a change), so every chat is read again. Only the sync loop may
@@ -557,13 +590,14 @@ func (s *Store) UseWindow(ctx context.Context, d time.Duration) error {
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	if old == d.String() {
+	want := d.String() + indexed
+	if old == want {
 		return nil
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM cursors`); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, setMetaSQL, metaWindow, d.String()); err != nil {
+	if _, err := tx.ExecContext(ctx, setMetaSQL, metaWindow, want); err != nil {
 		return err
 	}
 	return tx.Commit()
