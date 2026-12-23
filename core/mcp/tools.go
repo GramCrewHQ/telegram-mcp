@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/GramCrewHQ/telegram-mcp/core/safety"
 	"github.com/GramCrewHQ/telegram-mcp/core/store"
 	corepack "github.com/GramCrewHQ/telegram-mcp/packs/core-pack"
 )
@@ -114,11 +115,27 @@ func clamp(v, lo, hi, def int) int {
 
 type chatOut struct {
 	AccountRef
-	ChatID      int64  `json:"chat_id"`
-	Title       string `json:"title"`
-	Type        string `json:"type"`
-	Username    string `json:"username,omitempty"`
-	UnreadCount int    `json:"unread_count"`
+	ChatID      int64           `json:"chat_id"`
+	Title       safety.JSONText `json:"title"`
+	Type        string          `json:"type"`
+	Username    string          `json:"username,omitempty"`
+	UnreadCount int             `json:"unread_count"`
+
+	Warning *chatWarning `json:"warning,omitempty"` // only when the title is flagged
+}
+
+type chatWarning struct {
+	Code       string   `json:"code"`
+	Categories []string `json:"categories"`
+	Notice     string   `json:"notice"`
+}
+
+func titleWarning(title string) *chatWarning {
+	found := safety.Scan(title)
+	if found == 0 {
+		return nil
+	}
+	return &chatWarning{Code: safety.Warning, Categories: found.Names(), Notice: safety.Notice}
 }
 
 func (t tools) listConnectedChats(ctx context.Context, args json.RawMessage) (string, error) {
@@ -147,7 +164,7 @@ func (t tools) listConnectedChats(ctx context.Context, args json.RawMessage) (st
 			return "", err
 		}
 		for _, c := range chats {
-			out = append(out, chatOut{AccountRef: acct.ref(), ChatID: c.ID, Title: c.Title, Type: c.Kind, Username: c.Username, UnreadCount: c.UnreadCount})
+			out = append(out, chatOut{AccountRef: acct.ref(), ChatID: c.ID, Title: safety.JSONText(c.Title), Type: c.Kind, Username: c.Username, UnreadCount: c.UnreadCount, Warning: titleWarning(c.Title)})
 		}
 	}
 	noteSummary(ctx, "Listed %s", plural(len(out), "connected chat"))
@@ -370,7 +387,8 @@ func dailyBrief(ctx context.Context, st *store.Store, now time.Time, hours int) 
 		if err != nil {
 			return "", 0, err
 		}
-		fmt.Fprintf(&b, "\n<chat chat_id=\"%d\" title=\"%s\" type=\"%s\" unread=\"%d\" shown=\"%d\">\n", c.ID, escape(c.Title), c.Kind, c.UnreadCount, len(msgs))
+		found := safety.Scan(c.Title)
+		fmt.Fprintf(&b, "\n<chat chat_id=\"%d\" title=\"%s\" type=\"%s\" unread=\"%d\" shown=\"%d\"%s>\n", c.ID, safety.Escape(c.Title, found), c.Kind, c.UnreadCount, len(msgs), warningAttrs(found))
 		for i := len(msgs) - 1; i >= 0; i-- { // chronological inside a chat
 			writeMessage(&b, msgs[i], "")
 		}

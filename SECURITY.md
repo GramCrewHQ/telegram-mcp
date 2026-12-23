@@ -26,7 +26,9 @@ We fix security problems in the latest release.
 
 **Local access.** The MCP endpoint and the daemon API listen on `127.0.0.1` only and require separate 256-bit bearer tokens. The MCP token in `config.json` stays the same so that AI apps keep working. The daemon token in `daemon.json` changes on every start, and only it gives access to the full chat list. Both files have mode `0600`. The CLI rejects a `daemon.json` that points to another machine and, on macOS and Linux, one that belongs to another user or is readable by others. It sends the token only while the lock shows that a GramCrew process is alive.
 
-**Prompt injection.** Tool results mark message text as untrusted data and escape it so that it can't close its own wrapper. This lowers the risk, but a model can still be fooled. The limits above hold even then: it can't send, and it can't read chats you didn't connect.
+**Prompt injection.** Tool results mark message text as untrusted data and escape it so that it can't close its own wrapper. A fixed list of rules in [`core/safety`](core/safety) also checks each message, sender name and chat title for shell commands, attempts to read credentials, prompt injection and forged tags. A match adds a warning that tells the AI to treat the message as quoted text. Nothing is hidden, and nothing leaves your computer for this check.
+
+This lowers the risk, but a model can still be fooled. The rules look for known patterns, so new wording, encoded text or an attack split over several messages can pass without a warning. The limits above hold even then: it can't send, and it can't read chats you didn't connect. GramCrew has no control over other tools in the same AI app. If yours can run commands or read files, keep its approval prompts on.
 
 **Extensions.** Packs run in a JavaScript sandbox without access to files, the network, the keychain or the Telegram session.
 

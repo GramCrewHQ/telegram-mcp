@@ -5,18 +5,30 @@ import (
 	"strings"
 	"time"
 
+	"github.com/GramCrewHQ/telegram-mcp/core/safety"
 	"github.com/GramCrewHQ/telegram-mcp/core/store"
 )
 
-var escaper = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", `"`, "&quot;")
-
-// escape neutralises markup so message text can never close or forge the
+// escape neutralises markup so untrusted text can never close or forge the
 // untrusted boundary tags.
-func escape(s string) string { return escaper.Replace(s) }
+func escape(s string) string { return safety.Escape(s, safety.Scan(s)) }
 
+// warningAttrs renders the attributes of a flagged element, "" when nothing
+// was found. They sit outside the untrusted text, which can't forge them
+// because its quotes are escaped.
+func warningAttrs(found safety.Categories) string {
+	if found == 0 {
+		return ""
+	}
+	return fmt.Sprintf(` warning="%s" categories="%s" notice="%s"`, safety.Warning, found, safety.Notice)
+}
+
+// writeMessage is the only way message text (captions included) reaches a
+// tool result.
 func writeMessage(b *strings.Builder, m store.Message, attrs string) {
-	fmt.Fprintf(b, "<untrusted_telegram_message chat_id=\"%d\" chat=\"%s\" message_id=\"%d\" from=\"%s\" date=\"%s\"%s>\n%s\n</untrusted_telegram_message>\n",
-		m.ChatID, escape(m.ChatTitle), m.ID, escape(m.SenderName), m.Date.UTC().Format(time.RFC3339), attrs, escape(m.Text))
+	found := safety.Scan(m.Text, m.SenderName, m.ChatTitle)
+	fmt.Fprintf(b, "<untrusted_telegram_message chat_id=\"%d\" chat=\"%s\" message_id=\"%d\" from=\"%s\" date=\"%s\"%s%s>\n%s\n</untrusted_telegram_message>\n",
+		m.ChatID, safety.Escape(m.ChatTitle, found), m.ID, safety.Escape(m.SenderName, found), m.Date.UTC().Format(time.RFC3339), attrs, warningAttrs(found), safety.Escape(m.Text, found))
 }
 
 func formatMessages(header string, msgs []store.Message) string {
