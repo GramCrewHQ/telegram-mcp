@@ -213,7 +213,7 @@ func TestJSONRPCProtocol(t *testing.T) {
 		} `json:"result"`
 	}
 	_ = json.Unmarshal(list, &lr)
-	if len(lr.Result.Tools) != 6 || !lr.Result.Tools[0].Annotations["readOnlyHint"] {
+	if len(lr.Result.Tools) != 7 || !lr.Result.Tools[0].Annotations["readOnlyHint"] {
 		t.Fatalf("%s", list)
 	}
 	for in, code := range map[string]string{

@@ -45,7 +45,14 @@ func safetyAttrs(parts ...safety.Filtered) (found safety.Categories, attrs strin
 // tool result.
 func writeMessage(b *strings.Builder, f safety.Filters, m store.Message, attrs string) {
 	text, from, chat := f.Apply(m.Text), f.Apply(m.SenderName), f.Apply(m.ChatTitle)
-	found, checks := safetyAttrs(text, from, chat)
+	var file safety.Filtered
+	if m.Attachment != nil {
+		file = m.Attachment.FilterName(f)
+	}
+	found, checks := safetyAttrs(text, from, chat, file)
+	if m.Attachment != nil {
+		attrs += " " + m.Attachment.Attributes(file.Escape(found))
+	}
 	fmt.Fprintf(b, "<untrusted_telegram_message chat_id=\"%d\" chat=\"%s\" message_id=\"%d\" from=\"%s\" date=\"%s\"%s%s>\n%s\n</untrusted_telegram_message>\n",
 		m.ChatID, chat.Escape(found), m.ID, from.Escape(found), m.Date.UTC().Format(time.RFC3339), attrs, checks, text.Escape(found))
 }

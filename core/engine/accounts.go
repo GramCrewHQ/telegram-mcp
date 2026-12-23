@@ -405,12 +405,15 @@ func (e *Engine) Accounts() []mcp.Account {
 		if !a.Enabled {
 			status = "disabled"
 		}
-		out = append(out, mcp.Account{Info: a.Account, Status: status, Store: a.Store, Lifetime: a.Calls, Acquire: a.Acquire, Drafter: func() (mcp.Drafter, error) {
+		gateway := func() (*mtproto.Gateway, error) {
 			if a.Calls.Err() != nil || a.SyncPaused {
 				return nil, mtproto.ErrNotReady
 			}
 			return a.Runner.Gateway()
-		}})
+		}
+		out = append(out, mcp.Account{Info: a.Account, Status: status, Store: a.Store, Lifetime: a.Calls, Acquire: a.Acquire,
+			Drafter:     func() (mcp.Drafter, error) { return gateway() },
+			Attachments: func() (mcp.AttachmentReader, error) { return gateway() }})
 	}
 	return out
 }

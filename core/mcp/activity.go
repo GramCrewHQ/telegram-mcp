@@ -138,6 +138,15 @@ type callInfo struct {
 
 type callInfoKey struct{}
 
+// clientName is the name of the AI app behind a call, "" for a call from
+// inside GramCrew.
+func clientName(ctx context.Context) string {
+	if ci, ok := ctx.Value(callInfoKey{}).(*callInfo); ok {
+		return ci.client
+	}
+	return ""
+}
+
 func withCallInfo(ctx context.Context, client string) (context.Context, *callInfo) {
 	ci := &callInfo{client: client, accountID: "all", alias: "all"}
 	return context.WithValue(ctx, callInfoKey{}, ci), ci
@@ -158,6 +167,7 @@ var defaultSummaries = map[string]string{
 	"search_messages":      "Searched messages",
 	"draft_reply":          "Saved a draft",
 	"get_daily_brief":      "Built the daily brief",
+	"read_attachment":      "Opened a file",
 }
 
 // failedSummaries describe a call that returned an error; a handler's note
@@ -168,6 +178,7 @@ var failedSummaries = map[string]string{
 	"search_messages":      "Search failed",
 	"draft_reply":          "Draft not saved",
 	"get_daily_brief":      "Couldn’t build the daily brief",
+	"read_attachment":      "Couldn’t open a file",
 }
 
 func summaryFor(tool, noted string, failed bool) string {

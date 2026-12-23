@@ -16,8 +16,8 @@ func TestAssetsAreValid(t *testing.T) {
 	if err := json.Unmarshal(ManifestJSON, &m); err != nil {
 		t.Fatal(err)
 	}
-	if len(m.Tools) != 6 {
-		t.Fatalf("want 6 tools, got %d", len(m.Tools))
+	if len(m.Tools) != 7 {
+		t.Fatalf("want 7 tools, got %d", len(m.Tools))
 	}
 	p, err := Prompts()
 	if err != nil || len(p) != 4 {

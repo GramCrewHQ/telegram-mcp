@@ -15,12 +15,13 @@ import (
 // Account is a point-in-time binding. A draft must always use the same
 // account's store and gateway, even if the registry changes meanwhile.
 type Account struct {
-	Info     config.Account
-	Store    *store.Store
-	Drafter  func() (Drafter, error)
-	Status   string
-	Lifetime context.Context
-	Acquire  func() (func(), error)
+	Info        config.Account
+	Store       *store.Store
+	Drafter     func() (Drafter, error)
+	Attachments func() (AttachmentReader, error)
+	Status      string
+	Lifetime    context.Context
+	Acquire     func() (func(), error)
 }
 
 type AccountRef struct {
