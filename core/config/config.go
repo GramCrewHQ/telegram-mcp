@@ -102,6 +102,9 @@ type file struct {
 	MaxAccounts int       `json:"max_accounts,omitempty"`
 	HistoryDays int       `json:"history_days,omitempty"`
 
+	FilterSecrets       *bool `json:"filter_secrets,omitempty"` // nil: on, see Filters
+	FilterUnsafeContent *bool `json:"filter_unsafe_content,omitempty"`
+
 	extra map[string]json.RawMessage
 }
 
@@ -157,7 +160,9 @@ type Config struct {
 	dir    string
 	getenv func(string) string
 
+	env   FilterOverrides // set by the environment
 	mu    sync.Mutex
+	flags FilterOverrides // set by OverrideFilters
 	f     file
 	creds Credentials // zero while none are set
 }
@@ -191,7 +196,11 @@ func Load(dir string, getenv func(string) string) (*Config, error) {
 // Open is Load without looking at the credentials, for replacing them with
 // SetCredentials even if the current ones are malformed.
 func Open(dir string, getenv func(string) string) (*Config, error) {
-	c := &Config{dir: dir, getenv: getenv, f: file{Accounts: []Account{}}}
+	env, err := filtersFromEnv(getenv)
+	if err != nil {
+		return nil, err
+	}
+	c := &Config{dir: dir, getenv: getenv, env: env, f: file{Accounts: []Account{}}}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
@@ -331,12 +340,12 @@ func (c *Config) createToken() error {
 // Reload reads config.json again. Another GramCrew program may have changed
 // it before this one took over the data dir.
 func (c *Config) Reload() error {
+	c.mu.Lock() // before reading, or a setting saved meanwhile would be undone
+	defer c.mu.Unlock()
 	fresh, err := Load(c.dir, c.getenv)
 	if err != nil {
 		return err
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
 	c.f, c.creds = fresh.f, fresh.creds
 	return nil
 }
