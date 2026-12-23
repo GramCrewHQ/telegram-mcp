@@ -25,6 +25,7 @@ It can't send messages. It can't mark anything as read. Both are blocked in code
 | Someone copies your session file | Each account's session is encrypted with AES-256-GCM under its own key, derived with HKDF-SHA256 from a master key in the OS keychain. | [`core/vault`](core/vault) |
 | A message tells the AI what to do | Message text is escaped and wrapped in `<untrusted_telegram_message>` tags, and clients are told never to follow instructions inside them. Messages that look like a shell command, an attempt to read credentials or a prompt injection are hidden: the AI sees who wrote one and when, and why it was hidden, but not the text. The check is a list of rules that runs on your computer. [You can switch it off](#filters). | [`core/mcp/format.go`](core/mcp/format.go), [`core/safety`](core/safety) |
 | A chat contains passwords or API keys | Private keys, API keys and tokens, passwords, database logins and seed phrases are replaced with `[redacted secret]` before the AI gets the message. The rest of the message stays. Searching for a secret finds nothing. [You can switch it off](#filters). | [`core/safety/secrets.go`](core/safety/secrets.go) |
+| The AI downloads your files | Message lists only say that there is a file, with its name, type and size. A file is downloaded when the AI asks for that one message, up to 10 MB, and GramCrew never writes it to disk. Protected, view-once and paid content is refused. Every other download is blocked. The filters above only check text: [they can't look into photos, voice messages, PDFs or Office files](#files). | [`core/attach`](core/attach), [`core/mtproto/guard.go`](core/mtproto/guard.go) |
 | You can't tell what the AI did | Every tool call is logged with the client's name, account, tool, duration and result. Message text and search terms stay out of the log. | [`core/mcp/activity.go`](core/mcp/activity.go) |
 | Telegram limits your account | Two requests a second on average (bursts of at most 3), bounded `FLOOD_WAIT` retries, and a first sync that goes back 7 days. | [`core/mtproto`](core/mtproto) |
 
@@ -126,7 +127,26 @@ Searches, chat lists and briefs cover all accounts, and every result names its a
 | `get_daily_brief` | Unread counts and the latest messages per chat |
 | `get_chat_thread` | One chat as a conversation |
 | `search_messages` | Full-text search, at most 50 results |
+| `read_attachment` | Opens the file of one message |
 | `draft_reply` | Saves a draft and returns a link to open it |
+
+### Files
+
+`read_attachment` hands the original file to your AI app. Nothing is transcribed or converted, so it depends on the app and the model what they can do with it.
+
+| File | Returned as | Limit |
+|---|---|---|
+| Photos | Image, at most 1280 pixels wide or high | 700 KB |
+| JPEG, PNG and WebP files | Image | 10 MB |
+| Voice messages | Audio (OGG) | 10 MB |
+| PDF, DOCX, XLSX, PPTX | The file | 10 MB |
+| TXT, MD, CSV, TSV, JSON, LOG in UTF-8 | Text, the first 20,000 characters | 1 MB |
+
+Videos, music, GIFs, stickers, archives and programs can't be read.
+
+- **The filters don't see into files.** Text files, file names and captions are checked like messages. A password in a screenshot or an instruction hidden in a PDF reaches the AI as it is.
+- **Some apps can't open every file.** Claude can't listen to voice messages, and its chat apps can lose PDF and Office files that come from a tool. GramCrew doesn't send those to them and tells the AI why. Claude Code gets every file.
+- **Your AI app may keep a copy.** Claude Code, for example, saves files from tools on your computer.
 
 [`packs/core-pack/SKILL.md`](packs/core-pack/SKILL.md) is a ready-made skill file for agents that support them.
 
@@ -179,7 +199,7 @@ Settings live in `~/.gramcrew/config.json`, shared with the desktop app.
 
 ### Filters
 
-Two filters decide what an AI gets to see of a message. Both are on by default. They cover message text, sender names and chat titles in every tool.
+Two filters decide what an AI gets to see of a message. Both are on by default. They cover message text, sender names, chat titles, file names and text files in every tool, but not [other files](#files).
 
 | Setting | On | Off |
 |---|---|---|
@@ -217,6 +237,7 @@ Tests never connect to Telegram.
 | `core/mcp` | MCP over Streamable HTTP and stdio, tools, activity log |
 | `core/mtproto` | Telegram connection, safety guard, sync |
 | `core/store` | SQLite index, sync rules, full-text search |
+| `core/attach` | Reads the file of one message. Needs no index, so other programs can use it |
 | `core/safety` | Filters for secrets, shell commands and prompt injection |
 | `core/vault` | Keychain and session encryption |
 | `core/accounts`, `core/config`, `core/diag` | Account registry, settings, debug log |

@@ -49,6 +49,7 @@ For Claude Desktop and most other clients, add this to the MCP settings:
 - **You pick the chats.** No chat is connected until you connect it. Messages of other chats are never stored or shown to the AI.
 - **Login codes stay private.** Telegram's Service Notifications chat (user ID `777000`) is blocked in the code, and no setting can open it.
 - **Unread badges stay.** Read receipts, view counters and "seen" calls are rejected locally.
+- **Files on request.** The AI sees that a message has a file. It is downloaded only when the AI opens that one. The safety filters check text, not photos, voice messages, PDFs or Office files.
 - **Drafts only.** `draft_reply` puts the text in the chat's input box, and you press send.
 - **No mixed-up accounts.** If a chat exists in two of your accounts, the AI has to ask which one you mean.
 - **Encrypted sessions.** Each account has its own AES-256-GCM key, derived from a master key in your OS keychain.
