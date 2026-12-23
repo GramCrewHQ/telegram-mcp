@@ -20,6 +20,10 @@ import (
 // ErrWrongPassword is returned by SubmitPassword for a rejected password.
 var ErrWrongPassword = errors.New("That password didn't work. Please try again.")
 
+func blockedByGuard(err error) bool {
+	return errors.Is(err, ErrForbiddenReadReceipt) || errors.Is(err, ErrForbiddenWrite) || errors.Is(err, ErrForbiddenFile)
+}
+
 // friendlyError turns an error into one short sentence for the UI. Only a
 // connection problem says "Can't reach Telegram"; an answer from Telegram
 // names its error code and anything else carries a short technical detail,
@@ -32,7 +36,7 @@ func friendlyError(err error) string {
 		return "Telegram asked us to slow down. Retrying in " + waitText(d) + "."
 	}
 	switch {
-	case errors.Is(err, ErrForbiddenReadReceipt), errors.Is(err, ErrForbiddenWrite):
+	case blockedByGuard(err):
 		return "GramCrew's safety guard stopped a request (" + detail(err) + ")."
 	case errors.Is(err, auth.ErrPasswordInvalid), tgerr.Is(err, "PASSWORD_HASH_INVALID"):
 		return ErrWrongPassword.Error()
@@ -66,7 +70,7 @@ func errorCode(err error) string {
 		return le.Code
 	case errors.Is(err, auth.ErrPasswordInvalid):
 		return "PASSWORD_HASH_INVALID"
-	case errors.Is(err, ErrForbiddenReadReceipt), errors.Is(err, ErrForbiddenWrite):
+	case blockedByGuard(err):
 		return "BLOCKED_BY_GUARD"
 	}
 	if e, ok := tgerr.As(err); ok {
@@ -140,7 +144,7 @@ func ErrorClass(err error) string {
 	switch {
 	case errors.Is(err, auth.ErrPasswordInvalid), tgerr.Is(err, "PASSWORD_HASH_INVALID"):
 		return Class2FABadPassword
-	case errors.Is(err, ErrForbiddenReadReceipt), errors.Is(err, ErrForbiddenWrite):
+	case blockedByGuard(err):
 		return ClassBlockedByGuard
 	case errors.Is(err, errReauthenticate), tgerr.Is(err, "AUTH_KEY_UNREGISTERED", "AUTH_KEY_INVALID", "SESSION_REVOKED", "SESSION_EXPIRED", "USER_DEACTIVATED"):
 		return ClassSessionRevoked

@@ -10,6 +10,7 @@ import (
 
 	"github.com/gotd/td/tg"
 
+	"github.com/GramCrewHQ/telegram-mcp/core/attach"
 	"github.com/GramCrewHQ/telegram-mcp/core/store"
 )
 
@@ -71,6 +72,16 @@ func (g *Gateway) SaveDraft(ctx context.Context, c store.Chat, text string) erro
 		return errors.New("mtproto: Telegram did not accept the draft")
 	}
 	return nil
+}
+
+// ReadAttachment fetches the file of one message for an AI (see attach.Read).
+// The caller checks that the chat is connected.
+func (g *Gateway) ReadAttachment(ctx context.Context, c store.Chat, messageID int, o attach.Options) (attach.Result, error) {
+	peer, err := InputPeer(c)
+	if err != nil {
+		return attach.Result{}, err
+	}
+	return attach.Read(ctx, g.api, g.fileDC, peer, messageID, o)
 }
 
 // Dialogs lists up to max dialogs (newest first).
@@ -418,23 +429,10 @@ func (e entities) senderName(m *tg.Message) (int64, string) {
 	return 0, ""
 }
 
-// fromService reports whether a message was written by Telegram's service
-// account, or is a forwarded copy of such a message: a login code stays a login
-// code in another chat.
-func fromService(m *tg.Message) bool {
-	fwd, _ := m.GetFwdFrom()
-	for _, p := range []tg.PeerClass{m.PeerID, m.SavedPeerID, m.FromID, fwd.FromID, fwd.SavedFromPeer, fwd.SavedFromID} {
-		if peerID(p) == store.TelegramServiceNotificationsUserID {
-			return true
-		}
-	}
-	return false
-}
-
 // message converts a message for the index. Every path into it (history, missed
 // and live messages) comes through here.
 func (e entities) message(m *tg.Message) (store.Message, bool) {
-	if fromService(m) {
+	if attach.FromService(m) {
 		return store.Message{}, false
 	}
 	text := m.Message

@@ -2,7 +2,8 @@
 //
 //   - Guard: read receipts, view counters and every "send" style call are
 //     rejected locally, before any byte goes to Telegram.
-//     So is every request about the chat with Telegram's login codes.
+//     So is every request about the chat with Telegram's login codes, and every
+//     download but profile photos and the attachment an AI asked for.
 //   - RateLimit: 2 requests a second with bursts of up to 3 (token bucket).
 //   - FloodWait: honours FLOOD_WAIT with bounded retries.
 //
@@ -24,6 +25,7 @@ import (
 	"github.com/gotd/td/tg"
 	"github.com/gotd/td/tgerr"
 
+	"github.com/GramCrewHQ/telegram-mcp/core/attach"
 	"github.com/GramCrewHQ/telegram-mcp/core/store"
 )
 
@@ -34,6 +36,9 @@ var ErrForbiddenReadReceipt = errors.New("gramcrew: blocked locally: this reques
 // ErrForbiddenWrite is returned for any call that would send or change
 // anything on the user's behalf. GramCrew only saves drafts.
 var ErrForbiddenWrite = errors.New("gramcrew: blocked locally: only drafts can be written")
+
+// ErrForbiddenFile is returned for a download that nobody asked for.
+var ErrForbiddenFile = errors.New("gramcrew: blocked locally: only profile photos and a requested attachment can be downloaded")
 
 // The policy is an allow-list by verb, so new Telegram methods are blocked
 // until reviewed: only reads (get*/search*/check*/resolve*), the session
@@ -108,6 +113,19 @@ func check(input bin.Encoder) error {
 	return Policy(name)
 }
 
+// checkFile lets a download pass if it is a profile photo or the attachment
+// that ctx was made for.
+func checkFile(ctx context.Context, input bin.Encoder) error {
+	r, ok := input.(*tg.UploadGetFileRequest)
+	if !ok {
+		return nil
+	}
+	if _, photo := r.Location.(*tg.InputPeerPhotoFileLocation); photo || attach.MayDownload(ctx, r) {
+		return nil
+	}
+	return fmt.Errorf("%w (%T)", ErrForbiddenFile, r.Location)
+}
+
 // isServicePeer reports whether a request is about the chat that holds
 // Telegram's login codes.
 func isServicePeer(p tg.InputPeerClass) bool {
@@ -133,6 +151,11 @@ func Policy(name string) error {
 		return fmt.Errorf("%w (%s)", ErrForbiddenWrite, name)
 	case name == "messages.saveDraft":
 		return nil
+	case ns == "upload" && strings.HasPrefix(action, "get"):
+		if name == "upload.getFile" { // checkFile decides which file
+			return nil
+		}
+		return fmt.Errorf("%w (%s)", ErrForbiddenFile, name)
 	case sideEffectReads[name]:
 		return fmt.Errorf("%w (%s)", ErrForbiddenWrite, name)
 	}
@@ -149,11 +172,14 @@ func Policy(name string) error {
 	return fmt.Errorf("%w (%s)", ErrForbiddenWrite, name)
 }
 
-// Guard rejects read receipts and writes before they reach the network.
+// Guard rejects read receipts, writes and unasked downloads before they reach the network.
 func Guard() telegram.Middleware {
 	return telegram.MiddlewareFunc(func(next tg.Invoker) telegram.InvokeFunc {
 		return func(ctx context.Context, input bin.Encoder, output bin.Decoder) error {
 			if err := check(input); err != nil {
+				return err
+			}
+			if err := checkFile(ctx, input); err != nil {
 				return err
 			}
 			return next.Invoke(ctx, input, output)
