@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/GramCrewHQ/telegram-mcp/core/mcp"
+	"github.com/GramCrewHQ/telegram-mcp/core/safety"
 	"github.com/GramCrewHQ/telegram-mcp/core/store"
 )
 
@@ -45,6 +46,8 @@ func (b *fakeBackend) SetSelected(_ context.Context, _ string, ids []int64) erro
 	b.selected = ids
 	return nil
 }
+
+func (*fakeBackend) Filters() safety.Filters { return safety.Filters{Secrets: true} }
 
 func (*fakeBackend) Activity() []mcp.Activity { return []mcp.Activity{{Tool: "list_accounts"}} }
 
@@ -118,7 +121,7 @@ func TestARunningDaemonIsReused(t *testing.T) {
 		t.Fatal(err)
 	}
 	st, err := c.Status(ctx)
-	if err != nil || st.PID != os.Getpid() || st.Version != "1.2.3" || st.MCPEndpoint == "" || len(st.Accounts) != 1 {
+	if err != nil || st.PID != os.Getpid() || st.Version != "1.2.3" || st.MCPEndpoint == "" || len(st.Accounts) != 1 || st.Filters == nil || *st.Filters != (safety.Filters{Secrets: true}) {
 		t.Fatalf("%+v %v", st, err)
 	}
 	if a, err := c.Accounts(ctx); err != nil || len(a) != 1 || a[0].ID != 7 {

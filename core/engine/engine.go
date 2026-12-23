@@ -116,7 +116,7 @@ func New(o Options) (*Engine, error) {
 		return nil, fmt.Errorf("could not open the debug log: %w", err)
 	}
 	e := &Engine{opts: o, cfg: o.Config, manager: accounts.New(o.Config), vault: vault.New(o.Keyring, o.Config.Dir()), log: logf}
-	e.mcp, err = mcp.NewCoreServer(config.Version, mcp.Deps{Accounts: e.Accounts, Now: o.Now})
+	e.mcp, err = mcp.NewCoreServer(config.Version, mcp.Deps{Accounts: e.Accounts, Now: o.Now, Filters: e.cfg.Filters})
 	if err != nil {
 		_ = logf.Close()
 		return nil, err

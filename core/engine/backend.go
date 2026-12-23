@@ -8,6 +8,7 @@ import (
 	"github.com/GramCrewHQ/telegram-mcp/core/config"
 	"github.com/GramCrewHQ/telegram-mcp/core/daemon"
 	"github.com/GramCrewHQ/telegram-mcp/core/mcp"
+	"github.com/GramCrewHQ/telegram-mcp/core/safety"
 	"github.com/GramCrewHQ/telegram-mcp/core/store"
 )
 
@@ -102,6 +103,9 @@ type backend struct{ e *Engine }
 func (b backend) Accounts(ctx context.Context) ([]mcp.AccountSummary, error) {
 	return mcp.Summaries(ctx, b.e.Accounts())
 }
+
+// Filters implements daemon.FilterReporter.
+func (b backend) Filters() safety.Filters { return b.e.cfg.Filters() }
 
 func (b backend) Activity() []mcp.Activity { return b.e.mcp.Activity().List() }
 

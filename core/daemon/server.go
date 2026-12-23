@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/GramCrewHQ/telegram-mcp/core/mcp"
+	"github.com/GramCrewHQ/telegram-mcp/core/safety"
 	"github.com/GramCrewHQ/telegram-mcp/core/store"
 )
 
@@ -24,6 +25,10 @@ type Backend interface {
 	Activity() []mcp.Activity
 }
 
+// FilterReporter is a Backend that can say what it hides from AI clients
+// right now.
+type FilterReporter interface{ Filters() safety.Filters }
+
 // Status describes the running owner.
 type Status struct {
 	Version     string               `json:"version"`
@@ -31,6 +36,8 @@ type Status struct {
 	StartedAt   time.Time            `json:"started_at"`
 	MCPEndpoint string               `json:"mcp_endpoint"`
 	Accounts    []mcp.AccountSummary `json:"accounts"`
+	// Filters is nil when the owner is too old to filter anything.
+	Filters *safety.Filters `json:"filters,omitempty"`
 }
 
 // Chats are one account's chats and the rules that decide which of them sync.
@@ -65,7 +72,12 @@ func handler(info Info, o Options) http.Handler {
 	})
 	mux.HandleFunc("GET /v1/status", func(w http.ResponseWriter, r *http.Request) {
 		list, err := o.Backend.Accounts(r.Context())
-		answer(w, Status{info.Version, info.PID, info.StartedAt, o.MCPEndpoint, list}, err)
+		st := Status{Version: info.Version, PID: info.PID, StartedAt: info.StartedAt, MCPEndpoint: o.MCPEndpoint, Accounts: list}
+		if r, ok := o.Backend.(FilterReporter); ok {
+			f := r.Filters()
+			st.Filters = &f
+		}
+		answer(w, st, err)
 	})
 	mux.HandleFunc("GET /v1/accounts", func(w http.ResponseWriter, r *http.Request) {
 		list, err := o.Backend.Accounts(r.Context())
