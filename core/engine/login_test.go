@@ -44,6 +44,8 @@ type fakeTelegram struct {
 	lateReject string
 	// revoked: the session was ended from another device.
 	revoked bool
+	// noPassword: a phone code alone signs in.
+	noPassword bool
 }
 
 const friendID = 4321 // short on purpose: no digit-count filter may be what hides it
@@ -73,6 +75,16 @@ func (f *fakeTelegram) Invoke(ctx context.Context, in bin.Encoder, out bin.Decod
 			return tgerr.New(401, "SESSION_PASSWORD_NEEDED")
 		}
 		return encodeReply(out, &tg.AuthLoginToken{Token: []byte("qr-token"), Expires: int(time.Now().Add(time.Minute).Unix())})
+	case "auth.sendCode":
+		return encodeReply(out, &tg.AuthSentCode{Type: &tg.AuthSentCodeTypeApp{Length: 5}, PhoneCodeHash: "phone-hash-secret"})
+	case "auth.cancelCode":
+		return encodeReply(out, &tg.BoolTrue{})
+	case "auth.signIn":
+		if f.noPassword {
+			f.signedIn = true
+			return encodeReply(out, &tg.AuthAuthorization{User: me})
+		}
+		return tgerr.New(401, "SESSION_PASSWORD_NEEDED")
 	case "account.getPassword":
 		return encodeReply(out, srpParams())
 	case "auth.checkPassword":
@@ -167,6 +179,23 @@ const testToken = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abc
 // 2FA password form. The channel reports when the Telegram session ends.
 func signIn(t *testing.T, fake *fakeTelegram) (*Engine, <-chan error) {
 	t.Helper()
+	s, loggedIn, sessionDone, phases := offlineEngine(t, fake)
+	if err := s.StartAddAccount(""); err != nil {
+		t.Fatal(err)
+	}
+	waitStatus(t, s, "QR code", func(st mtproto.Status) bool { return st.Phase == mtproto.PhaseQR && st.QRURL != "" })
+	fake.scan()
+	loggedIn <- struct{}{}
+	waitStatus(t, s, "password form", func(st mtproto.Status) bool { return st.Phase == mtproto.PhasePassword })
+	if n := phases.Load(); n < 3 { // logged out, QR code (and verifying), password form
+		t.Fatalf("OnPhase fired %d times", n)
+	}
+	return s, sessionDone
+}
+
+// offlineEngine is an Engine over fake Telegram that waits for a sign-in.
+func offlineEngine(t *testing.T, fake *fakeTelegram) (*Engine, chan<- struct{}, <-chan error, *atomic.Int32) {
+	t.Helper()
 	token := testToken
 	dir := t.TempDir()
 	_ = os.WriteFile(filepath.Join(dir, config.FileName), []byte(fmt.Sprintf(`{"mcp_port": %d, "mcp_token": %q, "api_id": 1, "api_hash": "test"}`, freePort(t), token)), 0o600)
@@ -176,7 +205,7 @@ func signIn(t *testing.T, fake *fakeTelegram) (*Engine, <-chan error) {
 	}
 	loggedIn := make(chan struct{}, 1)
 	slept := make(chan time.Duration, 10)
-	sessionDone := make(chan error, 1)
+	sessionDone := make(chan error, 3)
 	run := func(ctx context.Context, r *mtproto.Runner) error {
 		noSleep := func(ctx context.Context, d time.Duration) error { slept <- d; return ctx.Err() }
 		api := tg.NewClient(mtproto.Chain(fake, mtproto.Guard(), mtproto.FloodWait(3, 5*time.Minute, noSleep)))
@@ -206,17 +235,7 @@ func signIn(t *testing.T, fake *fakeTelegram) (*Engine, <-chan error) {
 	if err := s.pending.session.StoreSession(context.Background(), []byte("fake-session")); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.StartAddAccount(""); err != nil {
-		t.Fatal(err)
-	}
-	waitStatus(t, s, "QR code", func(st mtproto.Status) bool { return st.Phase == mtproto.PhaseQR && st.QRURL != "" })
-	fake.scan()
-	loggedIn <- struct{}{}
-	waitStatus(t, s, "password form", func(st mtproto.Status) bool { return st.Phase == mtproto.PhasePassword })
-	if n := phases.Load(); n < 3 { // logged out, QR code (and verifying), password form
-		t.Fatalf("OnPhase fired %d times", n)
-	}
-	return s, sessionDone
+	return s, loggedIn, sessionDone, &phases
 }
 
 // QR scan → SESSION_PASSWORD_NEEDED → wrong password → FLOOD_WAIT →

@@ -79,6 +79,8 @@ gramcrew chats                     # IDs and titles, nothing is connected yet
 gramcrew allow 123456789 -100987   # connect exactly these chats
 ```
 
+Can't scan a QR code? `gramcrew login --phone --alias Work` asks for your phone number instead, then for the code Telegram sends you. It only works for numbers that already have a Telegram account.
+
 Then add it to your AI app. For Claude Code:
 
 ```bash

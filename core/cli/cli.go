@@ -5,6 +5,7 @@ package cli
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -21,6 +22,7 @@ import (
 	"github.com/GramCrewHQ/telegram-mcp/core/daemon"
 	"github.com/GramCrewHQ/telegram-mcp/core/engine"
 	"github.com/GramCrewHQ/telegram-mcp/core/mcp"
+	"github.com/GramCrewHQ/telegram-mcp/core/mtproto"
 	"github.com/GramCrewHQ/telegram-mcp/core/store"
 	"golang.org/x/term"
 	"rsc.io/qr"
@@ -34,7 +36,9 @@ const cloudHint = "Need Telegram on your phone while your laptop is closed? Earl
 const usage = `GramCrew: connect Telegram to your own AI.
 
 Usage:
-  gramcrew login [--alias NAME] [--json]  Add a Telegram account (QR code)
+  gramcrew login [--phone] [--alias NAME] [--json]
+                                   Add a Telegram account with a QR code, or with a
+                                   phone number and the code Telegram sends you
   gramcrew logout ACCOUNT          Remove one account and its local data
   gramcrew chats [--account NAME]  List chats and whether they are connected
   gramcrew allow [--account NAME] ID [ID...]
@@ -223,17 +227,16 @@ func runAllow(args []string, out io.Writer) error {
 
 func runServe(args []string, stdout, stderr io.Writer) error {
 	out := stdout
-	asJSON := args[0] == "login" && (len(args) == 2 || len(args) == 4) && args[len(args)-1] == "--json"
-	if asJSON {
-		args = args[:len(args)-1]
-		out = stderr
-	}
 	var alias string
-	if args[0] == "login" && len(args) != 1 {
-		if len(args) != 3 || args[1] != "--alias" || strings.TrimSpace(args[2]) == "" {
-			return errors.New("usage: login [--alias NAME] [--json]")
+	var asJSON, byPhone bool
+	if args[0] == "login" {
+		var err error
+		if alias, byPhone, asJSON, err = loginFlags(args[1:]); err != nil {
+			return err
 		}
-		alias = args[2]
+	}
+	if asJSON {
+		out = stderr
 	}
 	if args[0] == "serve" && len(args) != 1 {
 		return errors.New("usage: serve")
@@ -269,8 +272,15 @@ func runServe(args []string, stdout, stderr io.Writer) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	// Ctrl+C interrupts the start, but later only Shutdown disconnects: an open
+	// sign-in still has to be cancelled at Telegram.
+	running, halt := context.WithCancel(context.Background())
+	defer halt() // after Shutdown
 	defer svc.Shutdown()
-	if err := svc.Start(ctx); err != nil {
+	starting := context.AfterFunc(ctx, halt)
+	err = svc.Start(running)
+	starting()
+	if err != nil {
 		return busy(err)
 	}
 	if remove != 0 {
@@ -281,11 +291,38 @@ func runServe(args []string, stdout, stderr io.Writer) error {
 		return json.NewEncoder(out).Encode(res)
 	}
 	login := args[0] == "login"
-	if login {
+	if login { // Ctrl+C also ends a request that waits for Telegram
+		cancelled := make(chan struct{})
+		stopCancel := context.AfterFunc(ctx, func() {
+			defer close(cancelled)
+			_ = svc.CancelAddAccount()
+		})
+		defer func() {
+			if !stopCancel() {
+				<-cancelled
+			}
+		}()
+	}
+	switch {
+	case byPhone:
+		fmt.Fprint(out, "Phone number, starting with + and the country code: ")
+		phone, err := readLine(ctx, func() bool { return true })
+		if err != nil {
+			return err
+		}
+		fmt.Fprintln(out, "Asking Telegram for a code…")
+		code, err := svc.StartPhoneLogin(alias, phone)
+		if err != nil {
+			return err
+		}
+		if code.Channel != "" { // else no code is needed
+			fmt.Fprintln(out, codeSentText(code.Channel))
+		}
+	case login:
 		if err := svc.StartAddAccount(alias); err != nil {
 			return err
 		}
-	} else {
+	default:
 		fmt.Fprintf(out, "GramCrew %s, MCP endpoint %s\n", config.Version, mcp.Endpoint(cfg.MCPPort()))
 	}
 
@@ -319,6 +356,9 @@ func runServe(args []string, stdout, stderr io.Writer) error {
 		lastPhase, lastQR = string(st.Phase), st.QRURL
 		switch st.Phase {
 		case "logged_out":
+			if byPhone { // the code expired or was refused for good
+				return errors.New(cmp.Or(st.Error, "the sign-in ended; please try again"))
+			}
 			fmt.Fprintln(out, "Not signed in. Showing a QR code…")
 			if err := svc.StartAddAccount(""); err != nil {
 				return err
@@ -327,7 +367,24 @@ func runServe(args []string, stdout, stderr io.Writer) error {
 			fmt.Fprintln(out, "Scan with Telegram on your phone: Settings > Devices > Link Desktop Device")
 			printQR(out, st.QRURL)
 		case "verifying":
-			fmt.Fprintln(out, "Scanned, verifying with Telegram…")
+			if !byPhone {
+				fmt.Fprint(out, "Scanned, ")
+			}
+			fmt.Fprintln(out, "verifying with Telegram…")
+		case "code":
+			fmt.Fprint(out, "Code: ")
+			code, err := readLine(ctx, func() bool { return svc.AddAccountStatus().Telegram.Phase == mtproto.PhaseCode })
+			if errors.Is(err, errPromptOver) {
+				fmt.Fprintln(out)
+				continue // the next phase says why
+			}
+			if err != nil {
+				return err
+			}
+			if _, err := svc.SubmitCode(code); err != nil {
+				fmt.Fprintln(out, err)
+			}
+			lastPhase = "" // re-evaluate next tick
 		case "password":
 			if st.Error != "" {
 				fmt.Fprintln(out, st.Error)
@@ -355,8 +412,76 @@ func readPassword() (string, error) {
 		b, err := term.ReadPassword(int(os.Stdin.Fd()))
 		return string(b), err
 	}
-	line, err := bufio.NewReader(os.Stdin).ReadString('\n')
+	line, err := lines.ReadString('\n')
 	return strings.TrimRight(line, "\r\n"), err
+}
+
+// lines is shared by every prompt of a sign-in: a reader per prompt would
+// swallow the next answer when they are piped in together.
+var lines = bufio.NewReader(os.Stdin)
+
+var errPromptOver = errors.New("the answer is no longer needed")
+
+// readLine reads one visible answer. It gives up when ctx ends (Ctrl+C) or
+// needed turns false (the code expired); the read itself then stays behind
+// until the command exits.
+func readLine(ctx context.Context, needed func() bool) (string, error) {
+	type answer struct {
+		line string
+		err  error
+	}
+	got, in := make(chan answer, 1), lines
+	go func() {
+		line, err := in.ReadString('\n')
+		got <- answer{strings.TrimSpace(line), err}
+	}()
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	for {
+		select {
+		case a := <-got:
+			return a.line, a.err
+		case <-ctx.Done():
+			return "", errors.New("cancelled")
+		case <-tick.C:
+			if !needed() {
+				return "", errPromptOver
+			}
+		}
+	}
+}
+
+// loginFlags parses the options of login, in any order.
+func loginFlags(args []string) (alias string, byPhone, asJSON bool, err error) {
+	for i := 0; i < len(args); i++ {
+		switch {
+		case args[i] == "--phone" && !byPhone:
+			byPhone = true
+		case args[i] == "--json" && !asJSON:
+			asJSON = true
+		case args[i] == "--alias" && alias == "" && i+1 < len(args) && strings.TrimSpace(args[i+1]) != "" && !strings.HasPrefix(args[i+1], "--"):
+			i++
+			alias = args[i]
+		default:
+			return "", false, false, errors.New("usage: login [--phone] [--alias NAME] [--json]")
+		}
+	}
+	return alias, byPhone, asJSON, nil
+}
+
+// codeSentText says where to look for the code.
+func codeSentText(ch mtproto.CodeChannel) string {
+	switch ch {
+	case mtproto.ChannelSMS:
+		return "Telegram sent the code by SMS."
+	case mtproto.ChannelCall:
+		return "Telegram is calling you with the code."
+	case mtproto.ChannelFragment:
+		return "Telegram sent the code to fragment.com. Open it with the wallet that owns the number."
+	case mtproto.ChannelEmail:
+		return "Telegram sent the code to your login email."
+	}
+	return "Telegram sent the code to your Telegram app on another device."
 }
 
 // printQR renders a QR code with half-block characters.

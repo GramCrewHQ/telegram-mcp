@@ -40,13 +40,16 @@ var ErrForbiddenWrite = errors.New("gramcrew: blocked locally: only drafts can b
 // reach this policy (see gotd telegram/internal/manager/conn.go).
 var allowedNamespaces = map[string]bool{"help": true, "updates": true, "langpack": true}
 
-// allowedAuth is every auth.* call that QR sign-in and the session need. The
-// rest is blocked, also when it looks like a read: it would sign out other
-// devices, approve someone else's sign-in or start a sign-in this app doesn't
-// offer.
+// allowedAuth is every auth.* call that signing in (QR code or phone code)
+// and the session need. The rest is blocked, also when it looks like a read:
+// it would sign out other devices, approve someone else's sign-in, create a
+// Telegram account (auth.signUp) or start a sign-in this app doesn't offer.
 var allowedAuth = map[string]bool{
 	"auth.exportLoginToken":    true, // QR code, and the check after a scan
 	"auth.importLoginToken":    true, // QR sign-in of an account on another DC
+	"auth.sendCode":            true, // phone sign-in: Telegram sends a code to the user
+	"auth.signIn":              true, // phone sign-in: check that code
+	"auth.cancelCode":          true, // phone sign-in given up: the code stops working
 	"auth.checkPassword":       true, // 2FA password
 	"auth.exportAuthorization": true, // use another DC, such as for photos
 	"auth.importAuthorization": true, // gotd sends it below this guard today
@@ -231,10 +234,13 @@ func RateLimit(interval time.Duration, burst int, now func() time.Time, sleep Sl
 	})
 }
 
-// interactive calls answer a person waiting at the 2FA password form: their
+// interactive calls answer a person waiting at a sign-in form: their
 // FLOOD_WAIT goes straight back (the form says how long to wait) instead of
 // being slept on, and a spent SRP answer is never sent twice.
-var interactive = map[string]bool{"account.getPassword": true, "auth.checkPassword": true}
+var interactive = map[string]bool{
+	"account.getPassword": true, "auth.checkPassword": true,
+	"auth.sendCode": true, "auth.signIn": true, "auth.cancelCode": true,
+}
 
 // FloodWait retries FLOOD_WAIT errors up to maxRetries times, as long as the
 // requested wait is at most maxWait. Longer waits, and every wait of an

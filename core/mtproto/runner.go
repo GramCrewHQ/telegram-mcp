@@ -3,8 +3,10 @@ package mtproto
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math/rand/v2"
 	"runtime"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -28,26 +30,35 @@ type Phase string
 
 // Phases.
 const (
-	PhaseConnecting Phase = "connecting"
-	PhaseLoggedOut  Phase = "logged_out" // connected, waiting for the user to start QR login
-	PhaseQR         Phase = "qr"
-	PhaseVerifying  Phase = "verifying" // code scanned (or password accepted), Telegram is finishing the sign-in
-	PhasePassword   Phase = "password"
-	PhaseReady      Phase = "ready"
-	PhaseOffline    Phase = "offline"
+	PhaseConnecting  Phase = "connecting"
+	PhaseLoggedOut   Phase = "logged_out" // connected, waiting for the user to start a sign-in
+	PhaseQR          Phase = "qr"
+	PhaseSendingCode Phase = "sending_code" // asking Telegram to send a code to a phone number
+	PhaseCode        Phase = "code"         // waiting for that code (see Status.PhoneCode)
+	PhaseVerifying   Phase = "verifying"    // QR code scanned (or code or password accepted), Telegram is finishing the sign-in
+	PhasePassword    Phase = "password"
+	PhaseReady       Phase = "ready"
+	PhaseOffline     Phase = "offline"
 )
 
 // Status is a snapshot of the runner.
 type Status struct {
-	LoginFailed bool      `json:"login_failed,omitempty"`
-	Phase       Phase     `json:"phase"`
-	QRURL       string    `json:"qr_url,omitempty"`
-	QRExpires   time.Time `json:"qr_expires,omitempty"`
-	Error       string    `json:"error,omitempty"`
-	Account     string    `json:"account,omitempty"`
-	Username    string    `json:"username,omitempty"`
-	LastSync    time.Time `json:"last_sync,omitempty"`
-	Syncing     bool      `json:"syncing"`
+	LoginFailed bool  `json:"login_failed,omitempty"`
+	Phase       Phase `json:"phase"`
+	// QRURL is the login link "tg://login?token=..." (base64url). Show it as a
+	// QR code, or open it as a link on a phone: Telegram then asks to confirm
+	// the sign-in. A new one replaces it about every 30 seconds.
+	QRURL     string    `json:"qr_url,omitempty"`
+	QRExpires time.Time `json:"qr_expires,omitempty"`
+	// PhoneCode is set in PhaseCode only. Don't change what it points to.
+	PhoneCode *PhoneCode `json:"phone_code,omitempty"`
+	Error     string     `json:"error,omitempty"`
+	// ErrorCode is the Class constant that goes with Error, for translation.
+	ErrorCode string    `json:"error_code,omitempty"`
+	Account   string    `json:"account,omitempty"`
+	Username  string    `json:"username,omitempty"`
+	LastSync  time.Time `json:"last_sync,omitempty"`
+	Syncing   bool      `json:"syncing"`
 	// CatchingUp is a sync round started because the computer woke up.
 	CatchingUp bool `json:"catching_up"`
 	// SyncDone / SyncTotal count the allowlisted chats of the running round.
@@ -110,13 +121,18 @@ type Runner struct {
 	foldersAt time.Time
 	fileDC    func(ctx context.Context, dc int) (tg.Invoker, error)
 
-	qrTimeout time.Duration
-	loginReq  chan struct{}
-	pwCh      chan pwRequest
-	cancelReq chan struct{}
-	pwResult  chan error // reply channel of the password being checked
-	syncReq   chan struct{}
-	retryReq  chan struct{}
+	qrTimeout   time.Duration
+	codeTimeout time.Duration
+	loginReq    chan struct{}
+	phoneReq    chan phoneRequest // a number to sign in with
+	codeReq     chan phoneRequest // the code Telegram sent to it
+	phoneBusy   bool              // one of those two is on its way or being answered
+	pwCh        chan pwRequest
+	cancelReq   chan struct{}
+	pwResult    chan error // reply channel of the password being checked
+	pwBusy      bool       // a password is on its way or being checked
+	syncReq     chan struct{}
+	retryReq    chan struct{}
 	// resync asks the sync loop to forget the cursors before its next round.
 	resync atomic.Bool
 }
@@ -129,7 +145,11 @@ type pwRequest struct {
 var ErrBindFailed = errors.New("could not save this account; please scan again")
 var errReauthenticate = errors.New("Telegram signed this device out; please scan again")
 
-// ErrLoginCancelled ends the password step and returns to the QR code.
+// errConnectionLost: a password or code check got no answer, and neither did
+// the question whether it signed in. Run has to reconnect.
+var errConnectionLost = errors.New("connection lost while signing in")
+
+// ErrLoginCancelled ends the password or code step.
 var ErrLoginCancelled = errors.New("login cancelled")
 
 // ErrNotReady is returned for actions that need a logged-in session.
@@ -139,9 +159,9 @@ var ErrNotReady = errors.New("telegram is not connected yet")
 // token about every 30 seconds). Then the user has to ask for a new one.
 const qrLoginTimeout = 3 * time.Minute
 
-// passwordStatusTimeout bounds the "is it signed in?" question after a failed
-// password check, while the form is waiting.
-const passwordStatusTimeout = 15 * time.Second
+// loginStatusTimeout bounds the "is it signed in?" question after a failed
+// password or code check, while the form is waiting.
+const loginStatusTimeout = 15 * time.Second
 
 // NewRunner creates a runner; call Run to start it.
 func NewRunner(o RunnerOptions) *Runner {
@@ -164,14 +184,17 @@ func NewRunner(o RunnerOptions) *Runner {
 		o.OnError = func(string) {}
 	}
 	return &Runner{
-		opts:      o,
-		st:        Status{Phase: PhaseConnecting, SyncPaused: o.Paused},
-		qrTimeout: qrLoginTimeout,
-		loginReq:  make(chan struct{}, 1),
-		pwCh:      make(chan pwRequest),
-		cancelReq: make(chan struct{}, 1),
-		syncReq:   make(chan struct{}, 1),
-		retryReq:  make(chan struct{}, 1),
+		opts:        o,
+		st:          Status{Phase: PhaseConnecting, SyncPaused: o.Paused},
+		qrTimeout:   qrLoginTimeout,
+		codeTimeout: phoneCodeTimeout,
+		phoneReq:    make(chan phoneRequest, 1),
+		codeReq:     make(chan phoneRequest, 1),
+		loginReq:    make(chan struct{}, 1),
+		pwCh:        make(chan pwRequest),
+		cancelReq:   make(chan struct{}, 1),
+		syncReq:     make(chan struct{}, 1),
+		retryReq:    make(chan struct{}, 1),
 	}
 }
 
@@ -186,6 +209,12 @@ func (r *Runner) update(f func(*Status)) {
 	r.mu.Lock()
 	before := r.st
 	f(&r.st)
+	if r.st.Phase != PhaseCode {
+		r.st.PhoneCode = nil
+	}
+	if r.st.Error == "" {
+		r.st.ErrorCode = ""
+	}
 	after := r.st
 	r.mu.Unlock()
 	if after.Phase != before.Phase {
@@ -302,16 +331,31 @@ func (r *Runner) StartLogin() {
 // SubmitPassword hands the 2FA password to the waiting login flow and
 // returns once Telegram has accepted (nil) or rejected it.
 func (r *Runner) SubmitPassword(ctx context.Context, pw string) error {
-	if r.Status().Phase != PhasePassword {
+	r.mu.Lock()
+	asked, busy := r.st.Phase == PhasePassword, r.pwBusy
+	if asked && !busy {
+		r.pwBusy = true
+	}
+	r.mu.Unlock()
+	switch {
+	case !asked:
 		return errors.New("no password is being requested right now")
+	case busy: // refused, not queued: a double click must not spend two tries
+		return errLoginBusy
+	}
+	notTaken := func(err error) error {
+		r.mu.Lock()
+		r.pwBusy = false
+		r.mu.Unlock()
+		return err
 	}
 	req := pwRequest{pw: pw, res: make(chan error, 1)}
 	select {
 	case r.pwCh <- req:
 	case <-ctx.Done():
-		return ctx.Err()
+		return notTaken(ctx.Err())
 	case <-time.After(5 * time.Second):
-		return errors.New("login flow is not waiting for a password")
+		return notTaken(errors.New("login flow is not waiting for a password"))
 	}
 	select {
 	case err := <-req.res:
@@ -323,10 +367,17 @@ func (r *Runner) SubmitPassword(ctx context.Context, pw string) error {
 	}
 }
 
-// CancelLogin leaves the password step and goes back to the QR code.
+// CancelLogin leaves the password or phone code step and goes back to
+// PhaseLoggedOut. A code that is no longer needed is cancelled at Telegram.
+// If Telegram accepts the password or code at the same moment, that session is
+// signed out again and the runner ends with LoginFailed.
 func (r *Runner) CancelLogin() error {
-	if r.Status().Phase != PhasePassword {
-		return errors.New("there is no password step to cancel")
+	r.mu.Lock() // one step with finishLogin: an accepted cancel is never lost
+	defer r.mu.Unlock()
+	switch r.st.Phase {
+	case PhasePassword, PhaseSendingCode, PhaseCode:
+	default:
+		return errors.New("there is no sign-in step to cancel")
 	}
 	select {
 	case r.cancelReq <- struct{}{}:
@@ -335,12 +386,29 @@ func (r *Runner) CancelLogin() error {
 	return nil
 }
 
+// finishLogin moves an accepted sign-in on to PhaseVerifying, where it can't be
+// cancelled any more. It returns errLateCancel if CancelLogin came first.
+func (r *Runner) finishLogin() (err error) {
+	r.update(func(s *Status) {
+		select {
+		case <-r.cancelReq:
+			err = errLateCancel
+		default:
+		}
+		s.Phase, s.QRURL, s.Error = PhaseVerifying, "", ""
+	})
+	return err
+}
+
 // answerPassword hands the outcome of the password check, as the form
 // should show it, to the waiting SubmitPassword.
 func (r *Runner) answerPassword(err error) {
 	r.mu.Lock()
 	res := r.pwResult
 	r.pwResult = nil
+	if res != nil {
+		r.pwBusy = false
+	}
 	r.mu.Unlock()
 	if res != nil {
 		res <- passwordAnswer(err)
@@ -409,10 +477,10 @@ func reconnectBackoff(jitter func() time.Duration) backoff.BackOff {
 
 // reconnectJitter spreads the reconnects of several accounts out. gotd also
 // reconnects to move a sign-in to the account's own data centre right after the
-// scan, and there someone is waiting: no extra delay.
+// scan or before it sends a code, and there someone is waiting: no extra delay.
 func (r *Runner) reconnectJitter() time.Duration {
 	switch r.Status().Phase {
-	case PhaseQR, PhaseVerifying, PhasePassword:
+	case PhaseQR, PhaseSendingCode, PhaseCode, PhaseVerifying, PhasePassword:
 		return 0
 	}
 	return r.opts.Jitter()
@@ -473,7 +541,7 @@ func (r *Runner) Run(ctx context.Context) error {
 			return r.reauthenticate()
 		}
 		r.opts.Log("telegram: connection ended [%s], retrying in %s", logError(err), backoff)
-		r.update(func(s *Status) { s.Phase, s.Error = PhaseOffline, friendlyError(err) })
+		r.update(func(s *Status) { s.Phase, s.Error, s.ErrorCode = PhaseOffline, friendlyError(err), ErrorClass(err) })
 		if err := r.waitRetry(ctx, backoff+r.opts.Jitter()); err != nil {
 			return err
 		}
@@ -517,12 +585,14 @@ func signedOut(err error) bool {
 }
 
 func (r *Runner) reauthenticate() error {
-	r.update(func(st *Status) { *st = Status{Phase: PhaseLoggedOut, Error: errReauthenticate.Error()} })
+	r.update(func(st *Status) {
+		*st = Status{Phase: PhaseLoggedOut, Error: errReauthenticate.Error(), ErrorCode: ClassSessionRevoked}
+	})
 	return errReauthenticate
 }
 
 // Session runs one connection's worth of work over api: sign in if needed
-// (QR code, then the 2FA password), then keep the index in sync until ctx
+// (QR code or phone code, then the 2FA password), then keep the index in sync until ctx
 // ends. Run calls it inside client.Run; tests call it with a fake Telegram
 // behind the real guard.
 func (r *Runner) Session(ctx context.Context, api *tg.Client, migrate func(ctx context.Context, dcID int) error, loggedIn qrlogin.LoggedIn) error {
@@ -560,21 +630,19 @@ func (r *Runner) Session(ctx context.Context, api *tg.Client, migrate func(ctx c
 		return NewGateway(api).LogOut(ctx)
 	}
 	if r.opts.Bind != nil {
-		masked := ""
-		if phone := st.User.Phone; len(phone) > 2 {
-			masked = "••••" + phone[len(phone)-2:]
+		// Telegram refuses the QR code for an account that is signed in here
+		// already. A phone code has no such check, and binding it would leave
+		// the live session behind as a second device, so refuse it here (also
+		// after a reconnect, when nobody knows how it was signed in).
+		if r.opts.ExceptIDs != nil && slices.Contains(r.opts.ExceptIDs(), st.User.ID) {
+			r.dropLogin(ctx, api, errConnected.Message, errConnected.Code)
+			return errConnected
 		}
-		stg, err := r.opts.Bind(st.User.ID, accountName(st.User), st.User.Username, masked)
+		stg, err := r.opts.Bind(st.User.ID, accountName(st.User), st.User.Username, maskPhone(st.User.Phone))
 		if err != nil {
 			// Only this temporary authorization is revoked. Never retry Bind on
 			// the same authorization after a failed registry or storage commit.
-			revoke, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-			msg := ErrBindFailed.Error()
-			if NewGateway(api).LogOut(revoke) != nil {
-				msg += " Check Telegram → Devices for an unconfirmed sign-out."
-			}
-			cancel()
-			r.update(func(st *Status) { *st = Status{Phase: PhaseLoggedOut, Error: msg, LoginFailed: true} })
+			r.dropLogin(ctx, api, ErrBindFailed.Error(), ClassBindFailed)
 			return errors.Join(ErrBindFailed, err)
 		}
 		r.mu.Lock()
@@ -601,6 +669,7 @@ func (r *Runner) Session(ctx context.Context, api *tg.Client, migrate func(ctx c
 	r.gw, r.syncer = gw, syncer
 	r.st = Status{Phase: PhaseReady, Account: accountName(st.User), Username: st.User.Username, LastSync: lastSync, SyncPaused: r.st.SyncPaused}
 	r.mu.Unlock()
+	r.refuse(r.phoneReq, errLoginBusy) // queued while connecting
 	r.opts.Log("telegram: phase=%s", PhaseReady)
 	r.opts.OnPhase()
 	err = r.syncLoop(ctx, syncer)
@@ -608,6 +677,19 @@ func (r *Runner) Session(ctx context.Context, api *tg.Client, migrate func(ctx c
 		return r.reauthenticate()
 	}
 	return err
+}
+
+// dropLogin signs a finished sign-in out again and ends this runner.
+func (r *Runner) dropLogin(ctx context.Context, api *tg.Client, msg, code string) {
+	revoke, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	if NewGateway(api).LogOut(revoke) != nil {
+		msg += " Check Telegram → Devices for an unconfirmed sign-out."
+	}
+	r.update(func(st *Status) {
+		*st = Status{Phase: PhaseLoggedOut, Error: msg, ErrorCode: code, LoginFailed: true}
+	})
+	r.refuse(r.phoneReq, errLoginBusy)
 }
 
 // claimAccount makes the index userID's. If it may hold another account's
@@ -630,98 +712,179 @@ func (r *Runner) claimAccount(ctx context.Context, userID int64, fresh bool) err
 	return r.opts.Store.SetAccount(ctx, userID)
 }
 
-// verifying shows that the code was scanned; the sign-in is not done yet.
-func (r *Runner) verifying() {
+// verifying shows that the code was scanned; the sign-in is not done yet. It
+// is false if a phone number took over before.
+func (r *Runner) verifying() (ok bool) {
 	r.update(func(s *Status) {
 		if s.Phase == PhaseQR || s.Phase == PhaseLoggedOut {
 			s.Phase, s.QRURL, s.Error = PhaseVerifying, "", ""
 		}
+		ok = s.Phase == PhaseVerifying
 	})
+	return ok
 }
 
 // watchScan passes the "code was scanned" signal on to the sign-in and shows
 // it right away: finishing takes a few round trips, and a whole new connection
-// when the account lives in another data centre. stop returns once the watcher
-// can no longer change the phase.
-func (r *Runner) watchScan(loggedIn qrlogin.LoggedIn) (scanned qrlogin.LoggedIn, stop func()) {
+// when the account lives in another data centre. A phone number submitted
+// before that ends the QR code through cancelQR. stop returns that request, or
+// nil, once the watcher can no longer change the phase.
+func (r *Runner) watchScan(loggedIn qrlogin.LoggedIn, cancelQR context.CancelFunc) (scanned qrlogin.LoggedIn, stop func() *phoneRequest) {
 	out := make(chan struct{}, 1)
 	quit, done := make(chan struct{}), make(chan struct{})
+	var phone *phoneRequest
 	go func() {
 		defer close(done)
-		select {
-		case <-loggedIn:
-			r.verifying()
-			out <- struct{}{}
-		case <-quit:
+		for {
+			select {
+			case <-loggedIn:
+				r.verifying()
+				out <- struct{}{}
+				loggedIn = nil
+			case req := <-r.phoneReq:
+				if r.claimPhone() {
+					phone = &req
+					cancelQR()
+					return
+				}
+				r.answerPhone(&req, phoneStep{err: errLoginBusy}, func(*Status) {})
+			case <-quit:
+				return
+			}
 		}
 	}()
-	return out, func() { close(quit); <-done }
+	return out, func() *phoneRequest { close(quit); <-done; return phone }
 }
 
-func (r *Runner) login(ctx context.Context, api *tg.Client, a *auth.Client, migrate func(ctx context.Context, dcID int) error, loggedIn qrlogin.LoggedIn) error {
+// login signs in with a QR code or a phone number, whichever the user starts,
+// until one succeeds.
+func (r *Runner) login(ctx context.Context, api *tg.Client, a *auth.Client, migrate func(ctx context.Context, dcID int) error, loggedIn qrlogin.LoggedIn) (err error) {
 	for {
 		r.update(func(s *Status) { s.Phase, s.QRURL = PhaseLoggedOut, "" })
+		var phone *phoneRequest
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-r.loginReq:
+		case req := <-r.phoneReq:
+			phone = &req
 		}
-		// No Password option: SESSION_PASSWORD_NEEDED comes back here and the
-		// password step below owns every attempt (no time limit while typing).
-		opts := qrlogin.Options{}
-		if migrate != nil {
-			opts.Migrate = func(ctx context.Context, dcID int) error {
-				r.verifying() // a token refresh can see the scan before the signal does
-				return migrate(ctx, dcID)
-			}
-		}
-		qr := qrlogin.NewQR(api, r.opts.APIID, r.opts.APIHash, opts)
-		var except []int64
-		if r.opts.ExceptIDs != nil {
-			except = r.opts.ExceptIDs()
-		}
-		qrCtx, cancel := context.WithTimeout(ctx, r.qrTimeout)
-		select { // drop a signal left over from an earlier code
-		case <-loggedIn:
+		select { // drop a cancel left over from an earlier attempt
+		case <-r.cancelReq:
 		default:
 		}
-		scanned, stopWatch := r.watchScan(loggedIn)
-		_, err := qr.Auth(qrCtx, scanned, func(ctx context.Context, token qrlogin.Token) error {
-			r.update(func(s *Status) {
-				if s.Phase != PhaseVerifying { // already scanned: no code again
-					s.Phase, s.QRURL, s.QRExpires, s.Error = PhaseQR, token.URL(), token.Expires(), ""
+		expired := false
+		if phone != nil {
+			r.claimPhone()
+		} else {
+			phone, expired, err = r.qrLogin(ctx, api, a, migrate, loggedIn)
+		}
+		if phone != nil {
+			select { // the number is the latest choice: no QR code after it
+			case <-r.loginReq:
+			default:
+			}
+			err = r.phoneLogin(ctx, api, a, phone)
+			if err != nil && !errors.Is(err, errLateCancel) {
+				if ctx.Err() != nil {
+					err = ctx.Err()
 				}
-			})
-			return nil
-		}, except...)
-		expired := errors.Is(qrCtx.Err(), context.DeadlineExceeded)
-		cancel()
-		stopWatch()
-		if tgerr.Is(err, "SESSION_PASSWORD_NEEDED") {
-			r.opts.Log("telegram: QR code accepted, 2FA password required")
-			expired = false
-			if err = r.passwordStep(ctx, a); err != nil && isNetwork(err) {
-				return err // the connection is gone: Run reconnects with a new client
+				le := asLoginError(err)
+				r.answerPhone(phone, phoneStep{err: le}, func(s *Status) {
+					s.Phase, s.Error, s.ErrorCode = PhaseLoggedOut, le.Message, le.Code
+					if le.Code == ClassLoginCancelled {
+						s.Error = ""
+					}
+				})
+				r.refuse(r.codeReq, le)
 			}
 		}
 		switch {
 		case err == nil:
+			r.verifying() // a QR sign-in can finish without a scan signal
+			r.refuse(r.phoneReq, errLoginBusy)
 			return nil
+		case errors.Is(err, errLateCancel):
+			r.opts.Log("telegram: sign-in cancelled after it was accepted, signing out")
+			r.dropLogin(ctx, api, errLateCancel.Message, errLateCancel.Code)
+			if phone != nil {
+				r.answerPhone(phone, phoneStep{err: errLateCancel}, func(*Status) {})
+			}
+			return err
 		case ctx.Err() != nil:
 			return ctx.Err()
+		case errors.Is(err, errConnectionLost):
+			return err // Run reconnects with a new client
 		case errors.Is(err, ErrLoginCancelled):
-			r.opts.Log("telegram: password step cancelled, back to the QR code")
+			r.opts.Log("telegram: sign-in step cancelled")
 			r.update(func(s *Status) { s.Error = "" })
 			continue
 		}
-		r.opts.Log("telegram: sign-in failed [%s]", logError(err))
-		msg, code := friendlyError(err), ErrorClass(err)
-		if expired {
+		msg, code, detail := friendlyError(err), ErrorClass(err), logError(err)
+		switch {
+		case phone != nil:
+			msg, detail = asLoginError(err).Message, logPhoneError(err)
+		case expired:
 			msg, code = "The QR code expired. Please try again.", ClassQRExpired
 		}
+		r.opts.Log("telegram: sign-in failed [%s]", detail)
 		r.opts.OnError(code)
-		r.update(func(s *Status) { s.Error = msg })
+		r.update(func(s *Status) { s.Error, s.ErrorCode = msg, code })
 	}
+}
+
+// qrLogin shows a QR code until it is scanned (then asks for the 2FA password
+// if there is one), expires, or a phone number takes over.
+func (r *Runner) qrLogin(ctx context.Context, api *tg.Client, a *auth.Client, migrate func(ctx context.Context, dcID int) error, loggedIn qrlogin.LoggedIn) (phone *phoneRequest, expired bool, err error) {
+	// No Password option: SESSION_PASSWORD_NEEDED comes back here and the
+	// password step below owns every attempt (no time limit while typing).
+	opts := qrlogin.Options{}
+	if migrate != nil {
+		opts.Migrate = func(ctx context.Context, dcID int) error {
+			// A token refresh can see the scan before the signal does.
+			if !r.verifying() {
+				return context.Canceled // don't move the phone sign-in's connection
+			}
+			return migrate(ctx, dcID)
+		}
+	}
+	qr := qrlogin.NewQR(api, r.opts.APIID, r.opts.APIHash, opts)
+	var except []int64
+	if r.opts.ExceptIDs != nil {
+		except = r.opts.ExceptIDs()
+	}
+	qrCtx, cancel := context.WithTimeout(ctx, r.qrTimeout)
+	defer cancel()
+	select { // drop a signal left over from an earlier code
+	case <-loggedIn:
+	default:
+	}
+	scanned, stopWatch := r.watchScan(loggedIn, cancel)
+	_, err = qr.Auth(qrCtx, scanned, func(ctx context.Context, token qrlogin.Token) error {
+		r.update(func(s *Status) {
+			if s.Phase == PhaseLoggedOut || s.Phase == PhaseQR { // else scanned, or a phone number took over
+				s.Phase, s.QRURL, s.QRExpires, s.Error = PhaseQR, token.URL(), token.Expires(), ""
+			}
+		})
+		return nil
+	}, except...)
+	expired = errors.Is(qrCtx.Err(), context.DeadlineExceeded)
+	phone = stopWatch()
+	password := tgerr.Is(err, "SESSION_PASSWORD_NEEDED")
+	if phone != nil {
+		if err != nil && !password {
+			return phone, false, nil
+		}
+		// The scan went through at the last moment: finish that sign-in.
+		r.answerPhone(phone, phoneStep{err: errLoginBusy}, func(s *Status) { s.Phase = PhaseVerifying })
+	}
+	if password {
+		r.opts.Log("telegram: QR code accepted, 2FA password required")
+		r.verifying() // from here on no number is taken; answer one that just came in
+		r.refuse(r.phoneReq, errLoginBusy)
+		return nil, false, r.passwordStep(ctx, a)
+	}
+	return nil, expired, err
 }
 
 // passwordStep asks for the 2FA password until Telegram accepts it. A wrong
@@ -734,44 +897,27 @@ func (r *Runner) passwordStep(ctx context.Context, a *auth.Client) error {
 		if err != nil {
 			return err
 		}
-		_, err = a.Password(ctx, pw)
-		if _, flood := tgerr.AsFloodWait(err); err != nil && !flood && ctx.Err() == nil {
-			// Telegram may have accepted the password all the same: the answer
-			// can be lost on the way back, and gotd sends the check again when
-			// the connection drops before it was acknowledged. The second copy
-			// is then rejected like a wrong password, so only the session
-			// itself tells whether it is signed in.
-			sctx, cancel := context.WithTimeout(ctx, passwordStatusTimeout)
-			st, serr := a.Status(sctx)
-			cancel()
-			switch {
-			case serr != nil && isNetwork(err):
-				// No answer to either: leave so Run reconnects.
-				r.opts.Log("telegram: 2FA answer lost [%s], status unknown [%s]", logError(err), logError(serr))
+		pctx, cancel := context.WithTimeout(ctx, loginCallTimeout)
+		_, err = a.Password(pctx, pw)
+		cancel()
+		if err != nil {
+			if err = r.settle(ctx, a, "2FA", err); errors.Is(err, errConnectionLost) {
 				r.answerPassword(err)
 				return err
-			case serr != nil:
-				// Rejected, but maybe signed in: don't call the password wrong.
-				// The form stays open and the next try asks again.
-				r.opts.Log("telegram: 2FA check failed [%s], status unknown [%s]", logError(err), logError(serr))
-				err = serr
-			case st.Authorized:
-				r.opts.Log("telegram: 2FA check failed [%s], but the session is signed in", logError(err))
-				err = nil
 			}
 		}
 		if err == nil {
 			// Leave the password form before SubmitPassword returns: no stale
 			// "didn't work" while the session finishes signing in.
-			r.update(func(s *Status) { s.Phase, s.Error = PhaseVerifying, "" })
-			r.answerPassword(nil)
-			return nil
+			err = r.finishLogin()
+			r.answerPassword(err)
+			return err
 		}
 		r.opts.Log("telegram: 2FA password check failed [%s]", logError(err))
 		r.opts.OnError(ErrorClass(err))
 		gone := ctx.Err() != nil || loginGone(err)
 		if !gone { // the form shows the message as soon as SubmitPassword returns
-			r.update(func(s *Status) { s.Error = passwordAnswer(err).Error() })
+			r.update(func(s *Status) { s.Error, s.ErrorCode = passwordAnswer(err).Error(), ErrorClass(err) })
 		}
 		r.answerPassword(err)
 		if gone {
@@ -780,17 +926,42 @@ func (r *Runner) passwordStep(ctx context.Context, a *auth.Client) error {
 	}
 }
 
-func (r *Runner) waitPassword(ctx context.Context) (string, error) {
-	select { // drop a cancel left over from an earlier attempt
-	case <-r.cancelReq:
-	default:
+// settle finds out what a failed check of a password or code means. Telegram
+// may have accepted it all the same: the answer can be lost on the way back,
+// and gotd sends the check again when the connection drops before it was
+// acknowledged. The second copy is then rejected like a wrong one, so only the
+// session itself tells whether it is signed in (nil).
+func (r *Runner) settle(ctx context.Context, a *auth.Client, what string, err error) error {
+	if _, flood := tgerr.AsFloodWait(err); flood || ctx.Err() != nil {
+		return err
 	}
+	sctx, cancel := context.WithTimeout(ctx, loginStatusTimeout)
+	defer cancel()
+	st, serr := a.Status(sctx)
+	switch {
+	case serr != nil && isNetwork(err):
+		// No answer to either: leave so Run reconnects.
+		r.opts.Log("telegram: %s answer lost [%s], status unknown [%s]", what, logPhoneError(err), logPhoneError(serr))
+		return fmt.Errorf("%w: %w", errConnectionLost, err)
+	case serr != nil:
+		// Rejected, but maybe signed in: don't call it wrong. The form stays
+		// open and the next try asks again.
+		r.opts.Log("telegram: %s check failed [%s], status unknown [%s]", what, logPhoneError(err), logPhoneError(serr))
+		return serr
+	case st.Authorized:
+		r.opts.Log("telegram: %s check failed [%s], but the session is signed in", what, logPhoneError(err))
+		return nil
+	}
+	return err
+}
+
+func (r *Runner) waitPassword(ctx context.Context) (string, error) {
 	r.update(func(s *Status) { s.Phase, s.QRURL = PhasePassword, "" })
 	select {
 	case req := <-r.pwCh:
 		r.mu.Lock()
 		r.pwResult = req.res
-		r.st.Error = "" // the last try's message says nothing about this one
+		r.st.Error, r.st.ErrorCode = "", "" // the last try's message says nothing about this one
 		r.mu.Unlock()
 		return req.pw, nil
 	case <-r.cancelReq:
@@ -908,7 +1079,7 @@ func (r *Runner) syncRound(ctx context.Context, syncer *Syncer, woke bool) error
 		case err == nil:
 			s.LastSync, s.Error = now, ""
 		case ctx.Err() == nil:
-			s.Error = friendlyError(err)
+			s.Error, s.ErrorCode = friendlyError(err), ErrorClass(err)
 		}
 	})
 	return err

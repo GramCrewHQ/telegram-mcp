@@ -126,12 +126,13 @@ func TestGuardAllowsSafeCalls(t *testing.T) {
 	}
 }
 
-// Only the auth.* calls of QR sign-in, the 2FA password, DC transfer and
+// Only the auth.* calls of QR and phone code sign-in, the 2FA password, DC transfer and
 // sign-out reach Telegram; every other one is blocked, including methods a
 // later gotd adds.
 func TestGuardAuthMethods(t *testing.T) {
 	allowed := map[string]bool{
 		"auth.exportLoginToken": true, "auth.importLoginToken": true, "auth.checkPassword": true,
+		"auth.sendCode": true, "auth.signIn": true, "auth.cancelCode": true,
 		"auth.exportAuthorization": true, "auth.importAuthorization": true,
 		"auth.bindTempAuthKey": true, "auth.logOut": true,
 	}
@@ -162,7 +163,7 @@ func TestGuardAuthMethods(t *testing.T) {
 	// The check* ones look like reads.
 	for _, name := range []string{
 		"auth.resetAuthorizations", "auth.dropTempAuthKeys", "auth.importBotAuthorization", "auth.acceptLoginToken",
-		"auth.sendCode", "auth.signIn", "auth.signUp", "auth.recoverPassword", "auth.requestPasswordRecovery",
+		"auth.signUp", "auth.resendCode", "auth.requestFirebaseSms", "auth.reportMissingCode", "auth.recoverPassword", "auth.requestPasswordRecovery",
 		"auth.importWebTokenAuthorization", "auth.resetLoginEmail", "auth.checkRecoveryPassword", "auth.checkPaidAuth", "auth.unknown",
 	} {
 		if err := Policy(name); !errors.Is(err, ErrForbiddenWrite) {
@@ -364,6 +365,7 @@ func TestPolicyCoversEveryTelegramMethod(t *testing.T) {
 	for _, name := range []string{
 		"messages.getDialogs", "messages.getHistory", "messages.saveDraft", "updates.getState", "updates.getDifference",
 		"auth.exportLoginToken", "auth.importLoginToken", "auth.checkPassword", "auth.logOut", "auth.exportAuthorization",
+		"auth.sendCode", "auth.signIn", "auth.cancelCode",
 		"auth.importAuthorization", "account.getPassword", "users.getUsers", "help.getConfig",
 		// The rest of QR + 2FA + DC migration + sync.
 		"help.getNearestDc", "account.getAuthorizations", "messages.getDialogFilters", "channels.getChannels",

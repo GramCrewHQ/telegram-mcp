@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/GramCrewHQ/telegram-mcp/core/accounts"
@@ -19,9 +21,14 @@ import (
 type login struct {
 	*accounts.AccountRuntime
 	session         vault.Pending
-	alias           string
+	alias           atomic.Pointer[string] // of the sign-in that is under way
 	started         bool
 	cancelTransport context.CancelFunc
+}
+
+func (p *login) setAlias(alias string) {
+	alias = strings.TrimSpace(alias)
+	p.alias.Store(&alias)
 }
 
 var errShutdown = errors.New("GramCrew is shutting down")
@@ -74,7 +81,37 @@ func (e *Engine) SubmitPassword(password string) error {
 	return r.SubmitPassword(e.ctx, password)
 }
 
-// CancelLogin leaves the 2FA password step and shows a fresh QR code.
+// StartPhoneLogin adds one more account with a phone number in E.164 form
+// (+ and the country code first). It returns once Telegram has sent the code; continue with
+// SubmitCode. A QR code nobody scanned yet makes way for it. Telegram's errors
+// are *mtproto.LoginError.
+func (e *Engine) StartPhoneLogin(alias, phone string) (mtproto.PhoneCode, error) {
+	if _, err := mtproto.NormalizePhone(phone); err != nil {
+		return mtproto.PhoneCode{}, err // before anything is started
+	}
+	e.lifecycle.Lock()
+	p, err := e.prepareLogin(mtproto.PhaseConnecting, mtproto.PhaseOffline, mtproto.PhaseLoggedOut, mtproto.PhaseQR)
+	e.lifecycle.Unlock()
+	if err != nil {
+		return mtproto.PhoneCode{}, err
+	}
+	// Only a number that is really used names the account.
+	return p.Runner.StartPhoneLogin(p.Context, phone, func() { p.setAlias(alias) })
+}
+
+// SubmitCode checks the code of StartPhoneLogin. The phase it returns says
+// what is next: mtproto.PhasePassword means SubmitPassword. The code is never
+// stored or logged.
+func (e *Engine) SubmitCode(code string) (mtproto.Phase, error) {
+	r := e.LoginRunner()
+	if r == nil {
+		return "", mtproto.ErrNotReady
+	}
+	return r.SubmitCode(e.ctx, code)
+}
+
+// CancelLogin leaves the 2FA password or phone code step. StartAddAccount or
+// StartPhoneLogin then starts over.
 func (e *Engine) CancelLogin() error {
 	r := e.LoginRunner()
 	if r == nil {
@@ -184,23 +221,33 @@ func (e *Engine) signedInIDs() []int64 {
 func (e *Engine) StartAddAccount(alias string) error {
 	e.lifecycle.Lock()
 	defer e.lifecycle.Unlock()
-	if e.ctx == nil || e.ctx.Err() != nil {
-		return mtproto.ErrNotReady
+	p, err := e.prepareLogin(mtproto.PhaseLoggedOut)
+	if err != nil {
+		return err
+	}
+	p.setAlias(alias)
+	p.Runner.StartLogin()
+	return nil
+}
+
+// prepareLogin returns the connection for a new sign-in, with lifecycle held.
+// One that was started already is reused only in the given phases.
+func (e *Engine) prepareLogin(reuse ...mtproto.Phase) (*login, error) {
+	if e.ctx == nil || e.ctx.Err() != nil || e.closing {
+		return nil, mtproto.ErrNotReady
 	}
 	if _, err := e.cfg.ResolveCredentials(); err != nil {
-		return err
+		return nil, err
 	}
 	if e.pending != nil && e.pending.Runner.Status().LoginFailed {
 		e.pending.Stop()
 		e.pending = nil
 	}
-	if e.pending != nil && e.pending.started && e.pending.Runner.Status().Phase == mtproto.PhaseLoggedOut {
-		e.pending.alias = strings.TrimSpace(alias)
-		e.pending.Runner.StartLogin()
-		return nil
-	}
 	if e.pending != nil && e.pending.started {
-		return errors.New("a login is already in progress")
+		if !slices.Contains(reuse, e.pending.Runner.Status().Phase) {
+			return nil, &mtproto.LoginError{Code: mtproto.ClassLoginBusy, Message: "a login is already in progress"}
+		}
+		return e.pending, nil
 	}
 	if err := e.manager.CheckLimit(append(e.cfg.Accounts(), config.Account{Enabled: true})); err != nil && e.opts.Mode != Manage {
 		expired := false
@@ -211,16 +258,14 @@ func (e *Engine) StartAddAccount(alias string) error {
 			}
 		}
 		if !expired {
-			return err
+			return nil, err
 		}
 	}
 	if e.pending == nil {
 		e.newLogin()
 	}
-	e.pending.alias = strings.TrimSpace(alias)
 	e.pending.started = true
-	e.pending.Runner.StartLogin()
-	return nil
+	return e.pending, nil
 }
 
 // CancelAddAccount releases the temporary transport only. It never signs
@@ -232,13 +277,14 @@ func (e *Engine) CancelAddAccount() error {
 		e.lifecycle.Unlock()
 		return errors.New("no login in progress")
 	}
-	e.pending = nil
-	p.cancelTransport()
+	e.pending = nil // nothing can be bound from here on
 	e.lifecycle.Unlock()
+	p.Runner.AbandonLogin()
+	p.cancelTransport()
 	p.Stop()
 	e.lifecycle.Lock()
 	defer e.lifecycle.Unlock()
-	if _, err := e.manager.Get(0); err != nil && e.pending == nil && e.ctx.Err() == nil && e.opts.Mode == Serve {
+	if _, err := e.manager.Get(0); err != nil && e.pending == nil && e.ctx.Err() == nil && !e.closing && e.opts.Mode == Serve {
 		e.newLogin()
 	}
 	return nil
@@ -262,7 +308,7 @@ func (e *Engine) AddAccountStatus() LoginStatus {
 	return out
 }
 
-// promote adopts the authorized QR connection itself. For a re-scan the
+// promote adopts the authorized connection itself. For a re-scan the
 // previous writer must fully exit before the refreshed session is committed.
 func (e *Engine) promote(p *login, a config.Account) (*store.Store, error) {
 	e.lifecycle.Lock()
@@ -285,7 +331,9 @@ func (e *Engine) promote(p *login, a config.Account) (*store.Store, error) {
 			}
 		}
 	} else {
-		a.Alias = p.alias
+		if alias := p.alias.Load(); alias != nil {
+			a.Alias = *alias
+		}
 		a.CreatedAt = e.opts.Now().UTC()
 		if len(list) > 0 {
 			a.Order = list[len(list)-1].Order + 1
@@ -325,7 +373,7 @@ func (e *Engine) promote(p *login, a config.Account) (*store.Store, error) {
 		e.mcp.Activity().Clear()
 	}
 	if a.SyncPaused {
-		// The QR callback runs inside p. Cancel without waiting on ourselves.
+		// The sign-in runs inside p. Cancel without waiting on ourselves.
 		p.Runner.SetPaused(true)
 		p.cancelTransport()
 	}
@@ -482,7 +530,7 @@ func (e *Engine) RemoveAccount(id int64) (LogoutResult, error) {
 		err = errors.Join(err, e.vault.Destroy())
 		e.mcp.Reset(nil)
 	}
-	if _, noAccount := e.manager.Get(0); noAccount != nil && e.pending == nil && e.ctx.Err() == nil && e.opts.Mode == Serve {
+	if _, noAccount := e.manager.Get(0); noAccount != nil && e.pending == nil && e.ctx.Err() == nil && !e.closing && e.opts.Mode == Serve {
 		e.newLogin()
 	}
 	return res, err

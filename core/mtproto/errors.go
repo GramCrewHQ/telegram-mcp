@@ -58,9 +58,12 @@ func friendlyError(err error) string {
 // errorCode classifies err for the debug log: the Telegram error type, or
 // PASSWORD_HASH_INVALID, BLOCKED_BY_GUARD, NETWORK or INTERNAL.
 func errorCode(err error) string {
+	var le *LoginError
 	switch {
 	case err == nil:
 		return "OK"
+	case errors.As(err, &le):
+		return le.Code
 	case errors.Is(err, auth.ErrPasswordInvalid):
 		return "PASSWORD_HASH_INVALID"
 	case errors.Is(err, ErrForbiddenReadReceipt), errors.Is(err, ErrForbiddenWrite):
@@ -87,10 +90,50 @@ const (
 	ClassTelegramRequest = "TELEGRAM_REQUEST_ERROR"
 	ClassBlockedByGuard  = "BLOCKED_BY_GUARD"
 	ClassInternal        = "INTERNAL"
+
+	// Phone sign-in. The first group are Telegram's own names.
+	ClassPhoneInvalid   = "PHONE_NUMBER_INVALID"
+	ClassPhoneBanned    = "PHONE_NUMBER_BANNED"
+	ClassPhoneFlood     = "PHONE_NUMBER_FLOOD"
+	ClassCodeInvalid    = "PHONE_CODE_INVALID"
+	ClassCodeExpired    = "PHONE_CODE_EXPIRED"
+	ClassPasswordNeeded = "SESSION_PASSWORD_NEEDED"
+	ClassAppIDFlood     = "API_ID_PUBLISHED_FLOOD"
+	ClassAppIDInvalid   = "API_ID_INVALID"
+
+	ClassSignUpRequired   = "SIGN_UP_REQUIRED"      // the number has no Telegram account
+	ClassCodeUnsupported  = "CODE_UNSUPPORTED"      // Telegram offers this number no code that can be typed in here
+	ClassNoCodeStep       = "NO_CODE_REQUESTED"     // SubmitCode without a code to wait for
+	ClassLoginBusy        = "LOGIN_IN_PROGRESS"     // another step is still running
+	ClassLoginCancelled   = "LOGIN_CANCELLED"       // CancelLogin, or the app is closing
+	ClassAlreadyConnected = "ACCOUNT_ALREADY_ADDED" // signed in here already; the new session was signed out
+	ClassBindFailed       = "ACCOUNT_NOT_SAVED"
 )
+
+// telegramClass maps Telegram's sign-in errors to their class.
+var telegramClass = map[string]string{
+	"PHONE_NUMBER_INVALID":    ClassPhoneInvalid,
+	"PHONE_NUMBER_BANNED":     ClassPhoneBanned,
+	"PHONE_NUMBER_FLOOD":      ClassPhoneFlood,
+	"PHONE_PASSWORD_FLOOD":    ClassPhoneFlood,
+	"PHONE_CODE_INVALID":      ClassCodeInvalid,
+	"PHONE_CODE_EMPTY":        ClassCodeInvalid,
+	"CODE_INVALID":            ClassCodeInvalid,
+	"PHONE_CODE_EXPIRED":      ClassCodeExpired,
+	"PHONE_CODE_HASH_EMPTY":   ClassCodeExpired,
+	"EMAIL_VERIFY_EXPIRED":    ClassCodeExpired,
+	"PHONE_NUMBER_UNOCCUPIED": ClassSignUpRequired,
+	"SESSION_PASSWORD_NEEDED": ClassPasswordNeeded,
+	"API_ID_PUBLISHED_FLOOD":  ClassAppIDFlood,
+	"API_ID_INVALID":          ClassAppIDInvalid,
+}
 
 // ErrorClass maps err to one of the classes above.
 func ErrorClass(err error) string {
+	var le *LoginError
+	if errors.As(err, &le) {
+		return le.Code
+	}
 	if _, ok := tgerr.AsFloodWait(err); ok {
 		return ClassFloodWait
 	}
@@ -101,8 +144,15 @@ func ErrorClass(err error) string {
 		return ClassBlockedByGuard
 	case errors.Is(err, errReauthenticate), tgerr.Is(err, "AUTH_KEY_UNREGISTERED", "AUTH_KEY_INVALID", "SESSION_REVOKED", "SESSION_EXPIRED", "USER_DEACTIVATED"):
 		return ClassSessionRevoked
+	case errors.Is(err, ErrLoginCancelled):
+		return ClassLoginCancelled
+	case errors.Is(err, ErrBindFailed):
+		return ClassBindFailed
 	}
 	if e, ok := tgerr.As(err); ok {
+		if class := telegramClass[e.Type]; class != "" {
+			return class
+		}
 		if e.Code >= 500 || e.Code < 0 {
 			return ClassTelegramServer
 		}
@@ -133,6 +183,9 @@ func logError(err error) string {
 func passwordAnswer(err error) error {
 	if err == nil {
 		return nil
+	}
+	if errors.Is(err, errLateCancel) {
+		return errLateCancel
 	}
 	if d, ok := tgerr.AsFloodWait(err); ok {
 		return fmt.Errorf("Too many attempts. Please wait %s, then try again.", waitText(d))

@@ -14,7 +14,9 @@ We fix security problems in the latest release.
 
 **Sessions.** A random 256-bit master key is stored in the macOS Keychain, Windows Credential Manager or the Linux Secret Service. Each account gets its own AES-256-GCM key, derived from the master key with HKDF-SHA256 and the account ID. A session file copied to another computer, or into another account's folder, can't be decrypted. Removing the last account deletes the master key.
 
-**Telegram requests.** A guard checks every API call before it is sent. It allows reads, the calls needed for sign-in and `messages.saveDraft`. It rejects read receipts, view counters, sending, editing, deleting and any method it doesn't know.
+**Telegram requests.** A guard checks every API call before it is sent. It allows reads, the calls needed for sign-in and `messages.saveDraft`. It rejects read receipts, view counters, sending, editing, deleting and any method it doesn't know. Creating a Telegram account is blocked too.
+
+**Signing in.** You can use a QR code or your phone number. The number, the code and the two-step verification password go to Telegram only. They are kept in memory while you sign in and never written to disk or to the debug log. When you cancel, quit or let five minutes pass, GramCrew asks Telegram to cancel the unused code. Without a connection it can't, and the code expires on its own.
 
 **Accounts.** Each account has its own connection, session, index and allowlist. When a chat ID exists in more than one account, tools that read a thread or save a draft refuse to guess. They return the matching accounts, and the draft goes through the connection of the account that was named.
 

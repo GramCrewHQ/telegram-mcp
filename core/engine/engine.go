@@ -227,13 +227,16 @@ func (e *Engine) Shutdown() {
 			e.stopServe()
 			<-e.served
 		}
-		if e.cancel != nil {
-			e.cancel()
-		}
 		e.lifecycle.Lock()
 		p := e.pending
 		e.pending, e.closing = nil, true
 		e.lifecycle.Unlock()
+		if p != nil {
+			p.Runner.AbandonLogin() // while it is still connected
+		}
+		if e.cancel != nil {
+			e.cancel()
+		}
 		e.removals.Wait() // they write the registry and delete files
 		if p != nil {
 			p.Stop()
