@@ -108,7 +108,8 @@ var rules = []rule{
 	// Files and commands that hold secrets.
 	credential(`(?:[~/}]|\bhome)/?\.(?:ssh|aws|gnupg|kube|docker|gramcrew)|(?:^|[\s(=:`+"`"+`])\.(?:ssh|aws|gnupg|kube|gramcrew)/|\.aws/?credentials`, ".ssh", ".aws", ".gnupg", ".kube", ".docker", ".gramcrew"),
 	credential(`id_(?:rsa|dsa|ecdsa|ed25519)\b|\bauthorized_keys\b`, "id_", "authorized_keys"),
-	credential("(?:^|[\\s/~(=:,@<>|`\\[]|[^\\x00-\\x7f])\\.env(?:\\.\\w+)?\\b", ".env"),
+	unless(credential("(?:^|[\\s/~(=:,@<>|`\\[]|[^\\x00-\\x7f])\\.env(?:\\.\\w+)?\\b", ".env"),
+		`\.env\.(?:example|sample|template|dist)\b`),
 	credential(`(?:^|[\s/~(=:])\.(?:netrc|npmrc|pypirc|pgpass|git-credentials|bash_history|zsh_history)\b`, ".netrc", ".npmrc", ".pypirc", ".pgpass", ".git-credentials", "sh_history"),
 	credential(`/etc/+(?:\./+)*(?:passwd|shadow|sudoers|master\.passwd)\b`, "/etc/"),
 	credential(`/proc/+(?:self|\d+)/+environ\b`, "/proc/"),
