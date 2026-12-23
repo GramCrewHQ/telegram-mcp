@@ -53,6 +53,11 @@ Usage:
                                    Save your own Telegram app credentials (asks if you leave them out)
   gramcrew version
 
+What the AI gets to see (for mcp and serve, both on by default):
+  --filter-secrets=false         Show passwords, API keys and other secrets in messages
+  --filter-unsafe-content=false  Show messages that look like shell commands or prompt
+                                 injection, with a warning, instead of hiding them
+
 ACCOUNT and NAME are an account ID, alias or @username.
 `
 
@@ -65,7 +70,12 @@ func Main(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	var err error
 	switch args[0] {
 	case "mcp", mcp.ProxyArg: // the setup prompt of the desktop app uses the longer name
-		err = runMCP(stdin, stdout, stderr)
+		var filters config.FilterOverrides
+		if filters, err = filterFlags(args[1:]); err != nil {
+			fmt.Fprintln(stderr, "gramcrew:", err)
+			return 2
+		}
+		err = runMCP(filters, stdin, stdout, stderr)
 	case "status":
 		asJSON := len(args) == 2 && args[1] == "--json"
 		if len(args) != 1 && !asJSON {
@@ -238,8 +248,12 @@ func runServe(args []string, stdout, stderr io.Writer) error {
 	if asJSON {
 		out = stderr
 	}
-	if args[0] == "serve" && len(args) != 1 {
-		return errors.New("usage: serve")
+	var filters config.FilterOverrides
+	if args[0] == "serve" {
+		var err error
+		if filters, err = filterFlags(args[1:]); err != nil {
+			return err
+		}
 	}
 	if args[0] == "logout" && len(args) != 2 {
 		return errors.New("usage: logout ACCOUNT")
@@ -248,6 +262,7 @@ func runServe(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
+	cfg.OverrideFilters(filters)
 	var remove int64
 	if args[0] == "logout" {
 		for _, a := range cfg.Accounts() {
@@ -449,6 +464,23 @@ func readLine(ctx context.Context, needed func() bool) (string, error) {
 			}
 		}
 	}
+}
+
+// filterFlags parses the options of mcp and serve.
+func filterFlags(args []string) (o config.FilterOverrides, err error) {
+	for _, arg := range args {
+		name, value, given := strings.Cut(arg, "=")
+		to := map[string]**bool{"--filter-secrets": &o.Secrets, "--filter-unsafe-content": &o.UnsafeContent}[name]
+		on, err := strconv.ParseBool(value)
+		if !given {
+			on, err = true, nil
+		}
+		if to == nil || *to != nil || err != nil {
+			return config.FilterOverrides{}, fmt.Errorf("unexpected %q; the options are --filter-secrets=true|false and --filter-unsafe-content=true|false", arg)
+		}
+		*to = &on
+	}
+	return o, nil
 }
 
 // loginFlags parses the options of login, in any order.

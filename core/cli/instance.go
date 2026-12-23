@@ -19,6 +19,7 @@ import (
 	"github.com/GramCrewHQ/telegram-mcp/core/engine"
 	"github.com/GramCrewHQ/telegram-mcp/core/mcp"
 	"github.com/GramCrewHQ/telegram-mcp/core/mtproto"
+	"github.com/GramCrewHQ/telegram-mcp/core/safety"
 	"github.com/GramCrewHQ/telegram-mcp/core/store"
 	"github.com/GramCrewHQ/telegram-mcp/core/vault"
 )
@@ -93,6 +94,8 @@ func busy(err error) error {
 // process itself for as long as nobody else is there.
 type host struct {
 	patience time.Duration // how long to wait for an instance that is starting or stopping
+	filters  config.FilterOverrides
+	warn     func(error) // tells the user, without stopping
 
 	mu       sync.Mutex
 	eng      *engine.Engine
@@ -113,8 +116,22 @@ func (h *host) resolve(ctx context.Context) (mcp.Target, error) {
 		if err != nil {
 			return mcp.Target{}, err
 		}
+		cfg.OverrideFilters(h.filters)
 		d, found := daemon.Discover(ctx, cfg.Dir())
 		if found == nil {
+			st, err := d.Status(ctx)
+			if err == nil {
+				err = h.checkFilters(cfg, st.Filters)
+			} else if cfg.ForcedFilters() == (config.FilterOverrides{}) {
+				// Nothing was asked for that could be ignored.
+				if h.warn != nil && cfg.Filters() != (safety.Filters{}) {
+					h.warn(errUnknownFilters)
+				}
+				err = nil
+			}
+			if err != nil {
+				return mcp.Target{}, err
+			}
 			url, token := d.MCP()
 			return mcp.Target{Endpoint: url, Token: token}, nil
 		}
@@ -126,6 +143,9 @@ func (h *host) resolve(ctx context.Context) (mcp.Target, error) {
 			continue
 		case errors.Is(err, mcp.ErrPortInUse):
 			// An app version without daemon.json; it takes the MCP token.
+			if err := h.checkFilters(cfg, nil); err != nil {
+				return mcp.Target{}, err
+			}
 			return mcp.Target{Endpoint: mcp.Endpoint(cfg.MCPPort()), Token: cfg.MCPToken()}, nil
 		case !errors.Is(err, daemon.ErrRunning) || time.Since(begin) > h.patience:
 			return mcp.Target{}, err
@@ -139,6 +159,37 @@ func (h *host) resolve(ctx context.Context) (mcp.Target, error) {
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
+}
+
+// Messages come from the running instance, and so do the filters.
+var (
+	// errOtherFilters: options given to this process would silently do nothing.
+	errOtherFilters = errors.New("the running GramCrew instance uses other filter settings than this command was given. Change them there, or quit it first (the desktop app or `gramcrew serve`)")
+	// errNoFilters: the settings are the defaults or from config.json. The
+	// instance keeps working as it always did, but the user has to know.
+	errNoFilters      = errors.New("the running GramCrew instance is too old to hide secrets and unsafe messages from the AI. Update it, or quit it so that this version takes over (the desktop app or `gramcrew serve`)")
+	errUnknownFilters = errors.New("the running GramCrew instance did not say whether it hides secrets and unsafe messages from the AI. If this keeps happening, restart it")
+)
+
+// checkFilters compares the filters of the running instance (nil: it has
+// none) with the settings of this process.
+func (h *host) checkFilters(cfg *config.Config, running *safety.Filters) error {
+	if running == nil {
+		if cfg.Filters() == (safety.Filters{}) {
+			return nil
+		}
+		if !cfg.ForcedFilters().Agree(safety.Filters{}) {
+			return errNoFilters
+		}
+		if h.warn != nil {
+			h.warn(errNoFilters)
+		}
+		return nil
+	}
+	if !cfg.ForcedFilters().Agree(*running) {
+		return errOtherFilters
+	}
+	return nil
 }
 
 // start makes this process the instance.
@@ -178,10 +229,18 @@ func (h *host) stop() {
 	}
 }
 
-func runMCP(in io.Reader, out, errs io.Writer) error {
+func runMCP(filters config.FilterOverrides, in io.Reader, out, errs io.Writer) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	h := newHost(hostPatience)
+	h.filters = filters
+	warned := false
+	h.warn = func(err error) {
+		if !warned {
+			warned = true
+			fmt.Fprintln(errs, "gramcrew: warning:", err)
+		}
+	}
 	defer h.stop()
 	told := false
 	resolve := func(ctx context.Context) (mcp.Target, error) {

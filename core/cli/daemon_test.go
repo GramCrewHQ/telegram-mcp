@@ -362,7 +362,7 @@ func TestTheTokenNeverLeavesThroughAProxyOrRedirect(t *testing.T) {
 		"runMCP": func() {
 			var out bytes.Buffer
 			in := strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}` + "\n")
-			if err := runMCP(in, &out, io.Discard); err != nil || !strings.Contains(out.String(), "HTTP 307") {
+			if err := runMCP(config.FilterOverrides{}, in, &out, io.Discard); err != nil || !strings.Contains(out.String(), "HTTP 307") {
 				t.Errorf("runMCP: %v %s", err, out.String())
 			}
 		},
