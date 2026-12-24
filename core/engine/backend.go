@@ -107,6 +107,9 @@ func (b backend) Accounts(ctx context.Context) ([]mcp.AccountSummary, error) {
 // Filters implements daemon.FilterReporter.
 func (b backend) Filters() safety.Filters { return b.e.cfg.Filters() }
 
+// TokenSaver implements daemon.TokenSaverReporter.
+func (b backend) TokenSaver() bool { return b.e.cfg.TokenSaver() }
+
 func (b backend) Activity() []mcp.Activity { return b.e.mcp.Activity().List() }
 
 // open pins one account's index until release is called.

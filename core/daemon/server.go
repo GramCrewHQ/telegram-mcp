@@ -29,6 +29,10 @@ type Backend interface {
 // right now.
 type FilterReporter interface{ Filters() safety.Filters }
 
+// TokenSaverReporter is a Backend that can say whether AI clients get short
+// text right now.
+type TokenSaverReporter interface{ TokenSaver() bool }
+
 // Status describes the running owner.
 type Status struct {
 	Version     string               `json:"version"`
@@ -38,6 +42,8 @@ type Status struct {
 	Accounts    []mcp.AccountSummary `json:"accounts"`
 	// Filters is nil when the owner is too old to filter anything.
 	Filters *safety.Filters `json:"filters,omitempty"`
+	// TokenSaver is nil when the owner is too old to have one.
+	TokenSaver *bool `json:"token_saver,omitempty"`
 }
 
 // Chats are one account's chats and the rules that decide which of them sync.
@@ -76,6 +82,10 @@ func handler(info Info, o Options) http.Handler {
 		if r, ok := o.Backend.(FilterReporter); ok {
 			f := r.Filters()
 			st.Filters = &f
+		}
+		if r, ok := o.Backend.(TokenSaverReporter); ok {
+			on := r.TokenSaver()
+			st.TokenSaver = &on
 		}
 		answer(w, st, err)
 	})
