@@ -167,6 +167,9 @@ func (e *Engine) restoreOne(a config.Account, db *store.Store) {
 	o.Paused = a.SyncPaused
 	o.Store = db
 	o.Session = e.vault.Account(a.ID).SessionStorage()
+	if old, err := e.manager.Get(a.ID); err == nil && old.Runner != nil {
+		o.Pace = old.Runner.Pace()
+	}
 	r.Runner = mtproto.NewRunner(o)
 	e.publish(a, r)
 	if a.Enabled && !a.SyncPaused && e.opts.Mode != Manage {
@@ -368,6 +371,9 @@ func (e *Engine) promote(p *login, a config.Account) (*store.Store, error) {
 		return nil, errors.Join(err, db.Close(), os.RemoveAll(vault.AccountDir(e.cfg.Dir(), a.ID)))
 	}
 	p.Store = db
+	if duplicate && prev.Runner != nil {
+		p.Runner.Pace().Inherit(prev.Runner.Pace())
+	}
 
 	if len(list) == 1 && !duplicate {
 		e.mcp.Activity().Clear()

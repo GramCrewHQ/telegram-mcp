@@ -5,10 +5,15 @@
 //     So is every request about the chat with Telegram's login codes, and every
 //     download but profile photos and the attachment an AI asked for.
 //   - RateLimit: 2 requests a second with bursts of up to 3 (token bucket).
-//   - FloodWait: honours FLOOD_WAIT with bounded retries.
+//   - FloodWait: honours FLOOD_WAIT with bounded retries. A call that an AI
+//     waits for (WithFastFailFloodWait) gets a long wait back at once.
+//   - Pace: the state of both, one per account, kept across connections. After
+//     a FLOOD_WAIT no request of the account leaves until it is over. All
+//     accounts of the process share one more limit.
 //
-// Profile photo downloads marked WithOwnPacing skip the last two: their
-// caller paces them itself.
+// Profile photo downloads marked WithOwnPacing skip RateLimit and FloodWait:
+// their caller paces them itself. The shared limit and a FLOOD_WAIT of the
+// account hold for them too.
 package mtproto
 
 import (
@@ -247,46 +252,67 @@ const (
 	requestBurst    = 3
 )
 
-// RateLimit is a token bucket: up to burst requests at once, refilled by one
-// every interval. Callers share it. A caller that had to wait asks again when
-// it wakes, so late wakers (the computer slept) don't all go at once and one
-// that gave up takes no turn.
-func RateLimit(interval time.Duration, burst int, now func() time.Time, sleep SleepFunc) telegram.Middleware {
+// tokenBucket returns a function that waits for a turn: up to burst at once,
+// refilled by one every interval. Callers share it. A caller that had to wait
+// asks again when it wakes, so late wakers (the computer slept) don't all go at
+// once and one that gave up takes no turn.
+func tokenBucket(interval time.Duration, burst int, now func() time.Time, sleep SleepFunc) func(context.Context) error {
 	var (
 		mu sync.Mutex
 		// full is when the bucket is full again: each request moves it one
 		// interval on, and may leave up to burst-1 intervals before it.
 		full time.Time
 	)
-	return telegram.MiddlewareFunc(func(nextInv tg.Invoker) telegram.InvokeFunc {
+	return func(ctx context.Context) error {
+		for {
+			mu.Lock()
+			n := now()
+			if full.Before(n) {
+				full = n
+			}
+			wait := full.Sub(n) - time.Duration(burst-1)*interval
+			if wait <= 0 {
+				full = full.Add(interval)
+			}
+			mu.Unlock()
+			if wait <= 0 {
+				return nil
+			}
+			if err := sleep(ctx, wait); err != nil {
+				return err
+			}
+		}
+	}
+}
+
+// before runs check ahead of every request; an error stops the request.
+func before(check func(ctx context.Context, input bin.Encoder) error) telegram.Middleware {
+	return telegram.MiddlewareFunc(func(next tg.Invoker) telegram.InvokeFunc {
 		return func(ctx context.Context, input bin.Encoder, output bin.Decoder) error {
-			if ownPacing(ctx, input) {
-				if err := WaitOwnPacing(ctx); err != nil {
-					return err
-				}
-				return nextInv.Invoke(ctx, input, output)
+			if err := check(ctx, input); err != nil {
+				return err
 			}
-			for {
-				mu.Lock()
-				n := now()
-				if full.Before(n) {
-					full = n
-				}
-				wait := full.Sub(n) - time.Duration(burst-1)*interval
-				if wait <= 0 {
-					full = full.Add(interval)
-				}
-				mu.Unlock()
-				if wait <= 0 {
-					break
-				}
-				if err := sleep(ctx, wait); err != nil {
-					return err
-				}
-			}
-			return nextInv.Invoke(ctx, input, output)
+			return next.Invoke(ctx, input, output)
 		}
 	})
+}
+
+// RateLimit is the token bucket of one account. Self-paced photo downloads take
+// no turn; their own wait runs instead.
+func RateLimit(interval time.Duration, burst int, now func() time.Time, sleep SleepFunc) telegram.Middleware {
+	turn := tokenBucket(interval, burst, now, sleep)
+	return before(func(ctx context.Context, input bin.Encoder) error {
+		if ownPacing(ctx, input) {
+			return WaitOwnPacing(ctx)
+		}
+		return turn(ctx)
+	})
+}
+
+// limitAll is a token bucket for every request, photo downloads included.
+func limitAll(interval time.Duration, burst int, now func() time.Time, sleep SleepFunc) telegram.Middleware {
+	turn := tokenBucket(interval, burst, now, sleep)
+	return before(func(ctx context.Context, _ bin.Encoder) error { return turn(ctx) })
 }
 
 // interactive calls answer a person waiting at a sign-in form: their
@@ -297,6 +323,30 @@ var interactive = map[string]bool{
 	"auth.sendCode": true, "auth.signIn": true, "auth.cancelCode": true,
 }
 
+// floodMargin is added to every wait that Telegram asks for.
+const floodMargin = time.Second
+
+type fastFailKey struct{}
+
+// WithFastFailFloodWait marks ctx for a call that somebody waits for: FloodWait
+// sits out waits up to limit only. A longer one, or one that would end after
+// the deadline of ctx, comes back at once as a *RetryLaterError.
+func WithFastFailFloodWait(ctx context.Context, limit time.Duration) context.Context {
+	return context.WithValue(ctx, fastFailKey{}, limit)
+}
+
+// RetryLaterError is the FLOOD_WAIT of a call marked WithFastFailFloodWait.
+type RetryLaterError struct {
+	after time.Duration
+	err   error
+}
+
+func (e *RetryLaterError) Error() string { return e.err.Error() }
+func (e *RetryLaterError) Unwrap() error { return e.err }
+
+// RetryAfter is how long to wait before the next try.
+func (e *RetryLaterError) RetryAfter() time.Duration { return e.after }
+
 // FloodWait retries FLOOD_WAIT errors up to maxRetries times, as long as the
 // requested wait is at most maxWait. Longer waits, and every wait of an
 // interactive call or a self-paced photo download, are returned to the caller.
@@ -306,13 +356,25 @@ func FloodWait(maxRetries int, maxWait time.Duration, sleep SleepFunc) telegram.
 			if interactive[MethodName(input)] || ownPacing(ctx, input) {
 				return next.Invoke(ctx, input, output)
 			}
+			limit, fastFail := ctx.Value(fastFailKey{}).(time.Duration)
 			for attempt := 0; ; attempt++ {
 				err := next.Invoke(ctx, input, output)
 				d, ok := tgerr.AsFloodWait(err)
-				if !ok || attempt >= maxRetries || d > maxWait {
+				if !ok {
 					return err
 				}
-				if err := sleep(ctx, d+time.Second); err != nil {
+				wait := d + floodMargin
+				giveUp := attempt >= maxRetries || d > maxWait
+				if fastFail {
+					deadline, set := ctx.Deadline()
+					if giveUp || d > limit || set && wait >= time.Until(deadline) {
+						return &RetryLaterError{wait, err}
+					}
+				}
+				if giveUp {
+					return err
+				}
+				if err := sleep(ctx, wait); err != nil {
 					return err
 				}
 			}
@@ -326,14 +388,4 @@ func Chain(invoker tg.Invoker, mws ...telegram.Middleware) tg.Invoker {
 		invoker = mws[i].Handle(invoker)
 	}
 	return invoker
-}
-
-// Middlewares is the production chain: guard first (blocked calls never wait),
-// then flood-wait retries, each retry passing through the rate limiter.
-func Middlewares() []telegram.Middleware {
-	return []telegram.Middleware{
-		Guard(),
-		FloodWait(3, 5*time.Minute, RealSleep),
-		RateLimit(requestInterval, requestBurst, time.Now, RealSleep),
-	}
 }

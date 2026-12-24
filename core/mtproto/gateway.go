@@ -58,13 +58,19 @@ type Gateway struct {
 // NewGateway wraps an API client.
 func NewGateway(api *tg.Client) *Gateway { return &Gateway{api: api, now: time.Now} }
 
-// SaveDraft puts text into the chat's input box. It never sends.
+// liveFloodWait is the longest FLOOD_WAIT that SaveDraft and ReadAttachment sit
+// out. AI apps give up on a call after a while and try again, which makes a
+// longer wait worse.
+const liveFloodWait = 15 * time.Second
+
+// SaveDraft puts text into the chat's input box. It never sends. It returns a
+// *RetryLaterError if Telegram wants the account to wait.
 func (g *Gateway) SaveDraft(ctx context.Context, c store.Chat, text string) error {
 	peer, err := InputPeer(c)
 	if err != nil {
 		return err
 	}
-	ok, err := g.api.MessagesSaveDraft(ctx, &tg.MessagesSaveDraftRequest{Peer: peer, Message: text})
+	ok, err := g.api.MessagesSaveDraft(WithFastFailFloodWait(ctx, liveFloodWait), &tg.MessagesSaveDraftRequest{Peer: peer, Message: text})
 	if err != nil {
 		return err
 	}
@@ -75,13 +81,14 @@ func (g *Gateway) SaveDraft(ctx context.Context, c store.Chat, text string) erro
 }
 
 // ReadAttachment fetches the file of one message for an AI (see attach.Read).
-// The caller checks that the chat is connected.
+// The caller checks that the chat is connected. It returns a *RetryLaterError if
+// Telegram wants the account to wait.
 func (g *Gateway) ReadAttachment(ctx context.Context, c store.Chat, messageID int, o attach.Options) (attach.Result, error) {
 	peer, err := InputPeer(c)
 	if err != nil {
 		return attach.Result{}, err
 	}
-	return attach.Read(ctx, g.api, g.fileDC, peer, messageID, o)
+	return attach.Read(WithFastFailFloodWait(ctx, liveFloodWait), g.api, g.fileDC, peer, messageID, o)
 }
 
 // Dialogs lists up to max dialogs (newest first).

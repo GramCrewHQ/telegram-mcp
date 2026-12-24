@@ -95,6 +95,9 @@ type RunnerOptions struct {
 	Lookback func() time.Duration
 	// Paused starts the runner with sync paused (see SetPaused).
 	Paused bool
+	// Pace is the one of the account's previous runner (see Runner.Pace), so a
+	// FLOOD_WAIT is not forgotten. nil: a new one.
+	Pace *Pace
 	// ResetAccount deletes everything local of the previous account when a
 	// different one signs in (store.NeedsWipe). Defaults to Store.WipeAll;
 	// the app also stops running AI calls and drops cached photos.
@@ -177,6 +180,9 @@ func NewRunner(o RunnerOptions) *Runner {
 	if o.ResetAccount == nil {
 		o.ResetAccount = func(ctx context.Context) error { return o.Store.WipeAll(ctx) }
 	}
+	if o.Pace == nil {
+		o.Pace = NewPace()
+	}
 	if o.OnPhase == nil {
 		o.OnPhase = func() {}
 	}
@@ -197,6 +203,9 @@ func NewRunner(o RunnerOptions) *Runner {
 		retryReq:    make(chan struct{}, 1),
 	}
 }
+
+// Pace is shared by all connections of this runner.
+func (r *Runner) Pace() *Pace { return r.opts.Pace }
 
 // Status returns the current status.
 func (r *Runner) Status() Status {
@@ -504,7 +513,7 @@ func (r *Runner) Run(ctx context.Context) error {
 			ReconnectionBackoff: func() backoff.BackOff { return reconnectBackoff(r.reconnectJitter) },
 			SessionStorage:      r.opts.Session,
 			UpdateHandler:       dispatcher,
-			Middlewares:         Middlewares(),
+			Middlewares:         r.opts.Pace.Middlewares(),
 			// Honours ALL_PROXY (socks5://host:port) and NO_PROXY, like gotd's
 			// OptionsFromEnvironment; without them it dials directly.
 			Resolver: dcs.Plain(dcs.PlainOptions{Dial: proxy.Dial}),
@@ -540,9 +549,13 @@ func (r *Runner) Run(ctx context.Context) error {
 		if r.opts.AccountID != 0 && (errors.Is(err, errReauthenticate) || signedOut(err)) {
 			return r.reauthenticate()
 		}
-		r.opts.Log("telegram: connection ended [%s], retrying in %s", logError(err), backoff)
+		wait := backoff
+		if d, ok := tgerr.AsFloodWait(err); ok { // Telegram said when
+			wait = max(wait, d+floodMargin)
+		}
+		r.opts.Log("telegram: connection ended [%s], retrying in %s", logError(err), wait)
 		r.update(func(s *Status) { s.Phase, s.Error, s.ErrorCode = PhaseOffline, friendlyError(err), ErrorClass(err) })
-		if err := r.waitRetry(ctx, backoff+r.opts.Jitter()); err != nil {
+		if err := r.waitRetry(ctx, wait+r.opts.Jitter()); err != nil {
 			return err
 		}
 		backoff = min(backoff*2, time.Minute)
