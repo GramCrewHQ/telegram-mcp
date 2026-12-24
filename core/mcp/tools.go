@@ -85,7 +85,7 @@ func NewCoreServer(version string, d Deps) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	t := tools{d}
+	t := tools{d, newLiveCalls(d.Now)}
 	s, err := NewServer("gramcrew", version, Instructions, defs, map[string]Handler{
 		"list_accounts":        textTool(t.listAccounts),
 		"list_connected_chats": textTool(t.listConnectedChats),
@@ -98,7 +98,7 @@ func NewCoreServer(version string, d Deps) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	s.now = d.Now
+	s.now, s.live = d.Now, t.live
 	if d.TokenSaver != nil {
 		short, err := compactDefs(defs)
 		if err != nil {
@@ -118,7 +118,10 @@ type WaitingForLogin struct {
 	Chats            []chatOut `json:"chats"`
 }
 
-type tools struct{ d Deps }
+type tools struct {
+	d    Deps
+	live *liveCalls
+}
 
 func decode(args json.RawMessage, v any) error {
 	dec := json.NewDecoder(bytes.NewReader(args))
@@ -324,6 +327,8 @@ type DraftResult struct {
 }
 
 func (t tools) draftReply(ctx context.Context, args json.RawMessage) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, t.live.draftTimeout)
+	defer cancel()
 	var a struct {
 		Account selector `json:"account"`
 		ChatID  int64    `json:"chat_id"`
@@ -352,19 +357,28 @@ func (t tools) draftReply(ctx context.Context, args json.RawMessage) (string, er
 	if err != nil {
 		return "", fmt.Errorf("Telegram is not connected right now (%v). Ask the user to open GramCrew", err)
 	}
-	if err := dr.SaveDraft(ctx, c, text); err != nil {
+	repeated, err := t.live.draft(ctx, chatKey{acct.Info.ID, c.ID}, text, func() error { return dr.SaveDraft(ctx, c, text) })
+	if err != nil {
+		if err := liveError(ctx, err); err != nil {
+			return "", err
+		}
 		// The reason comes from Telegram's side, so it is filtered like a message.
 		return "", fmt.Errorf("could not save the draft: %s", t.d.Filters().Apply(err.Error()).Text)
 	}
 	noteSummary(ctx, "Saved draft for %s", t.loggedTitle(c))
-	// Counted for "Drafts saved" on the overview; a failed count never fails the draft.
-	_ = acct.Store.Incr(ctx, store.CounterDraftsSaved)
+	instruction := "The reply is waiting as a draft in the chat's input box. It was NOT sent. Ask the user to open the link, review it and press send."
+	if repeated {
+		instruction = "This draft was already saved a few seconds ago, so nothing was changed. Don't save it again. " + instruction
+	} else {
+		// Counted for "Drafts saved" on the overview; a failed count never fails the draft.
+		_ = acct.Store.Incr(ctx, store.CounterDraftsSaved)
+	}
 	b, err := json.Marshal(DraftResult{AccountRef: acct.ref(),
 		Sent:        false,
 		DraftSaved:  true,
 		ChatID:      c.ID,
 		OpenURL:     DeepLink(c),
-		Instruction: "The reply is waiting as a draft in the chat's input box. It was NOT sent. Ask the user to open the link, review it and press send.",
+		Instruction: instruction,
 	})
 	return string(b), err
 }
@@ -385,6 +399,8 @@ func DeepLink(c store.Chat) string {
 }
 
 func (t tools) readAttachment(ctx context.Context, args json.RawMessage) ([]attach.Content, error) {
+	ctx, cancel := context.WithTimeout(ctx, t.live.fileTimeout)
+	defer cancel()
 	var a struct {
 		Account   selector `json:"account"`
 		ChatID    int64    `json:"chat_id"`
@@ -413,12 +429,19 @@ func (t tools) readAttachment(ctx context.Context, args json.RawMessage) ([]atta
 		return nil, fmt.Errorf("Telegram is not connected right now (%v). Ask the user to open GramCrew", err)
 	}
 	filters := t.d.Filters()
-	r, err := files.ReadAttachment(ctx, c, a.MessageID, attach.Options{Client: attach.ClientOf(clientName(ctx)), Filters: filters})
-	var refused *attach.Error
-	if errors.As(err, &refused) {
-		return nil, refused
-	}
+	o := attach.Options{Client: attach.ClientOf(clientName(ctx)), Filters: filters}
+	content, err := t.live.file(ctx, fileKey{acct.Info.ID, c.ID, a.MessageID, o}, func() ([]attach.Content, error) {
+		r, err := files.ReadAttachment(ctx, c, a.MessageID, o)
+		return r.Content, err
+	})
 	if err != nil {
+		var refused *attach.Error
+		if errors.As(err, &refused) {
+			return nil, refused
+		}
+		if err := liveError(ctx, err); err != nil {
+			return nil, err
+		}
 		return nil, fmt.Errorf("could not read the attachment: %s", filters.Apply(err.Error()).Text)
 	}
 	// A download takes a while. The user may have disconnected the chat meanwhile.
@@ -426,8 +449,8 @@ func (t tools) readAttachment(ctx context.Context, args json.RawMessage) ([]atta
 		return nil, err
 	}
 	noteSummary(ctx, "Opened a file in %s", t.loggedTitle(c)) // not which one
-	r.Content[0].Text = acct.attributes() + " " + r.Content[0].Text
-	return r.Content, nil
+	content[0].Text = acct.attributes() + " " + content[0].Text
+	return content, nil
 }
 
 func (t tools) getDailyBrief(ctx context.Context, args json.RawMessage) (string, error) {

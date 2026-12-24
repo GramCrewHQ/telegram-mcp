@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -85,6 +86,7 @@ type Server struct {
 	handlers     map[string]Handler
 	now          func() time.Time
 	compact      *compactForm // nil: there is only the full form
+	live         *liveCalls   // nil: no tool asks Telegram
 
 	mu       sync.Mutex
 	ai       AIStatus
@@ -137,6 +139,18 @@ func (s *Server) Reset(wipe func()) {
 		wipe()
 	}
 	s.activity.Clear()
+	if s.live != nil {
+		s.live.forget(func(int64) bool { return true })
+	}
+}
+
+// ForgetAccount drops what is kept in memory about one account: its activity,
+// and the drafts and files of the last minutes. Its calls must have ended.
+func (s *Server) ForgetAccount(id int64) {
+	s.activity.Forget(strconv.FormatInt(id, 10))
+	if s.live != nil {
+		s.live.forget(func(account int64) bool { return account == id })
+	}
 }
 
 // accountCtx ties ctx to the current account: Reset cancels it.

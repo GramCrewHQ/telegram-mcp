@@ -5,7 +5,6 @@ import (
 	"errors"
 	"os"
 	"slices"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -531,7 +530,7 @@ func (e *Engine) RemoveAccount(id int64) (LogoutResult, error) {
 	if e.opts.OnRemoved != nil {
 		err = errors.Join(err, e.opts.OnRemoved(id))
 	}
-	e.mcp.Activity().Forget(strconv.FormatInt(id, 10))
+	e.mcp.ForgetAccount(id)
 	if e.lastLogin.Account != nil && e.lastLogin.Account.ID == id {
 		e.lastLogin = LoginStatus{}
 	}

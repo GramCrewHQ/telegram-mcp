@@ -52,6 +52,9 @@ func TestMultiAccountRouting(t *testing.T) {
 		}
 		for _, sel := range []string{"Work", "wOrK", "123456789", "@alice_work", "alice_WORK"} {
 			args["account"] = sel
+			if tool == "draft_reply" {
+				args["text"] = "hi from " + sel // the same draft twice would be saved once
+			}
 			if out, bad := call(t, s, tool, args); bad || !strings.Contains(out, "account_id") || !strings.Contains(out, "Work") {
 				t.Fatal(out)
 			}
