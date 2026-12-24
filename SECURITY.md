@@ -35,7 +35,7 @@ This lowers the risk, but a model can still be fooled. The rules look for known 
 **Files.** Message lists contain the kind, name, type, size and length of an attachment, never the file. `read_attachment` downloads one file of one message in a connected chat:
 
 - The guard lets a download through only if it is a profile photo or the very file that the running call asked for.
-- The file stays in memory. It isn't written to disk, the index, the activity log or the debug log. The log says "Opened a file" and in which chat, not which file. Your AI app may keep a copy.
+- The file stays in memory, for up to five minutes, so that an AI that asks again doesn't download it again. Signing the account out drops it, and disconnecting the chat closes it at once. If the message is deleted or protected in Telegram meanwhile, that takes effect after those five minutes. It isn't written to disk, the index, the activity log or the debug log. The log says "Opened a file" and in which chat, not which file. Your AI app may keep a copy.
 - Protected content is refused, as Telegram requires. For a private chat this takes one extra request (`users.getFullUser`), because Telegram marks neither the chat nor its messages. If the answer is missing, the file isn't read. View-once, self-destructing and paid media are refused too.
 - A message that was forwarded from the 777000 chat is treated as if it had no file.
 - The type is checked against the first bytes of the file, or the list of parts in an Office file. Nothing is unpacked or scanned for malware.
