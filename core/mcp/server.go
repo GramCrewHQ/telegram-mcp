@@ -84,6 +84,7 @@ type Server struct {
 	tools        []ToolDef
 	handlers     map[string]Handler
 	now          func() time.Time
+	compact      *compactForm // nil: there is only the full form
 
 	mu       sync.Mutex
 	ai       AIStatus
@@ -359,6 +360,11 @@ type toolResult struct {
 }
 
 func (s *Server) dispatch(ctx context.Context, req request) (any, *rpcError) {
+	instructions, defs := s.Instructions, s.tools
+	if s.compact.wants(ctx) {
+		instructions, defs = s.compact.instructions, s.compact.tools
+		ctx = context.WithValue(ctx, compactKey{}, true)
+	}
 	switch req.Method {
 	case "initialize":
 		var p struct {
@@ -373,12 +379,12 @@ func (s *Server) dispatch(ctx context.Context, req request) (any, *rpcError) {
 			"protocolVersion": v,
 			"capabilities":    map[string]any{"tools": map[string]any{"listChanged": false}},
 			"serverInfo":      map[string]any{"name": s.Name, "version": s.Version},
-			"instructions":    s.Instructions,
+			"instructions":    instructions,
 		}, nil
 	case "ping":
 		return map[string]any{}, nil
 	case "tools/list":
-		return map[string]any{"tools": s.tools}, nil
+		return map[string]any{"tools": defs}, nil
 	case "tools/call":
 		var p struct {
 			Name      string          `json:"name"`
@@ -434,7 +440,8 @@ func (s *Server) record(ci *callInfo, tool string, start time.Time, err error) {
 }
 
 // CallTool runs a tool directly in-process; it is not logged as AI activity.
-// It returns the text of the result, without any file.
+// It returns the text of the result, without any file, and always in full: the
+// token saver is for AI clients only.
 func (s *Server) CallTool(ctx context.Context, name string, args json.RawMessage) (string, error) {
 	h := s.handlers[name]
 	if h == nil {
@@ -496,6 +503,11 @@ func (s *Server) HTTPHandler(token string) http.Handler {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
+		chosen, err := choosing(r.Context(), r.Header.Get(TokenSaverHeader))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
 		body, err := io.ReadAll(io.LimitReader(r.Body, maxBody+1))
 		if err != nil || len(body) > maxBody {
 			http.Error(w, "request too large", http.StatusRequestEntityTooLarge)
@@ -510,7 +522,7 @@ func (s *Server) HTTPHandler(token string) http.Handler {
 			s.rememberSession(session, clientNameOf(body))
 		}
 		s.seen(body, session)
-		ctx, _ := withCallInfo(r.Context(), s.clientFor(session))
+		ctx, _ := withCallInfo(chosen, s.clientFor(session))
 		resp := s.Handle(ctx, body)
 		if resp == nil {
 			w.WriteHeader(http.StatusAccepted)

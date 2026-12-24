@@ -121,6 +121,16 @@ func (t JSONText) MarshalJSON() ([]byte, error) {
 	return []byte(jsonEscaper.Replace(string(b))), nil
 }
 
+// EscapeTags is for text that stands in neither JSON nor markup: a forged tag
+// in it is written as in JSONText, and other text stays as it is. found is the
+// Scan result for the text and what stands next to it.
+func EscapeTags(s string, found Categories) string {
+	if (found|Scan(s))&TagEscape == 0 {
+		return s
+	}
+	return jsonEscaper.Replace(s)
+}
+
 // Escape neutralises markup so that text can never close or forge a boundary
 // tag. found is the Scan result for the text.
 func Escape(s string, found Categories) string {

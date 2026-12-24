@@ -440,7 +440,7 @@ func (e entities) message(m *tg.Message) (store.Message, bool) {
 		if m.Media == nil {
 			return store.Message{}, false
 		}
-		text = "[attachment]"
+		text = store.NoText
 	}
 	sid, sname := e.senderName(m)
 	return store.Message{

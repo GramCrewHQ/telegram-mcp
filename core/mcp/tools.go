@@ -36,6 +36,9 @@ type Deps struct {
 	// Filters is asked on every call, so a changed setting applies at once.
 	// nil means safety.DefaultFilters.
 	Filters func() safety.Filters
+	// TokenSaver is asked on every request, too: whether AI clients get short
+	// text (see compact.go). nil means no. CallTool never returns it.
+	TokenSaver func() bool
 }
 
 // UntrustedNotice prefixes every result that carries message text.
@@ -96,6 +99,13 @@ func NewCoreServer(version string, d Deps) (*Server, error) {
 		return nil, err
 	}
 	s.now = d.Now
+	if d.TokenSaver != nil {
+		short, err := compactDefs(defs)
+		if err != nil {
+			return nil, err
+		}
+		s.compact = &compactForm{on: d.TokenSaver, instructions: compactInstructions, tools: short}
+	}
 	return s, nil
 }
 
@@ -170,18 +180,25 @@ func (t tools) listConnectedChats(ctx context.Context, args json.RawMessage) (st
 		})
 		return string(b), err
 	}
-	out, filters := []chatOut{}, t.d.Filters()
-	for _, acct := range list {
-		chats, err := acct.Store.SelectedChats(ctx)
-		if err != nil {
+	total, all := 0, make([][]store.Chat, len(list))
+	for i, acct := range list {
+		if all[i], err = acct.Store.SelectedChats(ctx); err != nil {
 			return "", err
 		}
-		for _, c := range chats {
+		total += len(all[i])
+	}
+	noteSummary(ctx, "Listed %s", plural(total, "connected chat"))
+	filters := t.d.Filters()
+	if isCompact(ctx) && total > 0 { // clients know the empty list
+		return compactChats(filters, list, all), nil
+	}
+	out := []chatOut{}
+	for i, acct := range list {
+		for _, c := range all[i] {
 			title := filters.Apply(c.Title)
 			out = append(out, chatOut{AccountRef: acct.ref(), ChatID: c.ID, Title: safety.JSONText(title.Text), Type: c.Kind, Username: c.Username, UnreadCount: c.UnreadCount, Warning: titleWarning(title), SecretsRedacted: title.Secrets})
 		}
 	}
-	noteSummary(ctx, "Listed %s", plural(len(out), "connected chat"))
 	b, err := json.Marshal(out)
 	return string(b), err
 }
@@ -198,6 +215,7 @@ func (t tools) getChatThread(ctx context.Context, args json.RawMessage) (string,
 		ChatID  int64    `json:"chat_id"`
 		Hours   int      `json:"hours"`
 		Limit   int      `json:"limit"`
+		withHeldBack
 	}
 	if err := decode(args, &a); err != nil {
 		return "", err
@@ -224,8 +242,24 @@ func (t tools) getChatThread(ctx context.Context, args json.RawMessage) (string,
 	if err != nil {
 		return "", err
 	}
+	if isCompact(ctx) && !a.All {
+		return compactThread(t.d.Filters(), excerpt{acct, c, msgs}, hours), nil
+	}
 	slices.Reverse(msgs) // read like a conversation
 	return formatMessages(t.d.Filters(), acct.attributes()+" "+fmt.Sprintf("%d message(s) from the last %dh, oldest first.", len(msgs), hours), msgs), nil
+}
+
+// withHeldBack asks for the full form, which has the messages that compact text
+// only counts. It changes nothing while the token saver is off: a client can
+// still have the list of tools from before.
+type withHeldBack struct {
+	All bool `json:"with_held_back"`
+}
+
+// hit is a match of a search.
+type hit struct {
+	msg     store.Message
+	account Account
 }
 
 func (t tools) searchMessages(ctx context.Context, args json.RawMessage) (string, error) {
@@ -246,10 +280,6 @@ func (t tools) searchMessages(ctx context.Context, args json.RawMessage) (string
 	limit := store.ClampLimit(a.Limit)
 	filters := t.d.Filters()
 	keep := searchable(filters, a.Query)
-	type hit struct {
-		msg     store.Message
-		account Account
-	}
 	parts := make([][]hit, len(list))
 	errs := make([]error, len(list))
 	var wg sync.WaitGroup
@@ -272,6 +302,9 @@ func (t tools) searchMessages(ctx context.Context, args json.RawMessage) (string
 	hits := slices.Concat(parts...)
 	slices.SortStableFunc(hits, func(a, b hit) int { return b.msg.Date.Compare(a.msg.Date) })
 	hits = hits[:min(limit, len(hits))]
+	if isCompact(ctx) {
+		return compactMatches(filters, hits), nil
+	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "%d match(es), newest first.\n%s\n", len(hits), UntrustedNotice)
 	for _, h := range hits {
@@ -401,6 +434,7 @@ func (t tools) getDailyBrief(ctx context.Context, args json.RawMessage) (string,
 	var a struct {
 		Account selector `json:"account"`
 		Hours   int      `json:"hours"`
+		withHeldBack
 	}
 	if err := decode(args, &a); err != nil {
 		return "", err
@@ -409,20 +443,24 @@ func (t tools) getDailyBrief(ctx context.Context, args json.RawMessage) (string,
 	if err != nil {
 		return "", err
 	}
-	var b strings.Builder
-	total := 0
-	now, filters := t.d.Now(), t.d.Filters()
-	for _, acct := range list {
-		out, n, err := dailyBrief(ctx, acct.Store, filters, now, clamp(a.Hours, 1, 72, 24))
-		if err != nil {
+	now, filters, hours := t.d.Now(), t.d.Filters(), clamp(a.Hours, 1, 72, 24)
+	total, all := 0, make([][]excerpt, len(list))
+	for i, acct := range list {
+		if all[i], err = latest(ctx, acct, now, hours); err != nil {
 			return "", err
 		}
-		fmt.Fprintf(&b, "<account %s>\n%s\n</account>\n", acct.attributes(), out)
-		total += n
+		total += len(all[i])
 	}
 	noteSummary(ctx, "Built the daily brief from %s", plural(total, "chat"))
 	if len(list) == 0 {
 		return "No chats are connected yet. Ask the user to sign in to GramCrew.", nil
+	}
+	if isCompact(ctx) && !a.All {
+		return compactBrief(filters, list, all, now, hours), nil
+	}
+	var b strings.Builder
+	for i, acct := range list {
+		fmt.Fprintf(&b, "<account %s>\n%s\n</account>\n", acct.attributes(), dailyBrief(filters, all[i], now, hours))
 	}
 	return b.String(), nil
 }
@@ -437,33 +475,48 @@ func plural(n int, word string) string {
 // DailyBrief renders unread counts plus the latest messages per chat, with
 // the default filters.
 func DailyBrief(ctx context.Context, st *store.Store, now time.Time, hours int) (string, error) {
-	out, _, err := dailyBrief(ctx, st, safety.DefaultFilters(), now, hours)
-	return out, err
+	chats, err := latest(ctx, Account{Store: st}, now, hours)
+	if err != nil {
+		return "", err
+	}
+	return dailyBrief(safety.DefaultFilters(), chats, now, hours), nil
 }
 
-func dailyBrief(ctx context.Context, st *store.Store, f safety.Filters, now time.Time, hours int) (string, int, error) {
-	chats, err := st.SelectedChats(ctx)
+// latest reads what a brief of one account is about.
+func latest(ctx context.Context, a Account, now time.Time, hours int) ([]excerpt, error) {
+	chats, err := a.Store.SelectedChats(ctx)
 	if err != nil {
-		return "", 0, err
+		return nil, err
 	}
+	out := make([]excerpt, 0, len(chats))
+	since := now.Add(-time.Duration(hours) * time.Hour)
+	for _, c := range chats {
+		msgs, err := a.Store.Recent(ctx, c.ID, since, 10)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, excerpt{a, c, msgs})
+	}
+	return out, nil
+}
+
+const noChats = "No chats are connected yet. Ask the user to connect chats in the GramCrew app or with `gramcrew allow`."
+
+func dailyBrief(f safety.Filters, chats []excerpt, now time.Time, hours int) string {
 	if len(chats) == 0 {
-		return "No chats are connected yet. Ask the user to connect chats in the GramCrew app or with `gramcrew allow`.", 0, nil
+		return noChats
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "Daily brief: %d connected chat(s), last %dh, generated %s.\n%s\n", len(chats), hours, now.UTC().Format(time.RFC3339), UntrustedNotice)
-	since := now.Add(-time.Duration(hours) * time.Hour)
-	for _, c := range chats {
-		msgs, err := st.Recent(ctx, c.ID, since, 10)
-		if err != nil {
-			return "", 0, err
-		}
+	for _, e := range chats {
+		c := e.chat
 		title := f.Apply(c.Title)
 		found, checks := safetyAttrs(title)
-		fmt.Fprintf(&b, "\n<chat chat_id=\"%d\" title=\"%s\" type=\"%s\" unread=\"%d\" shown=\"%d\"%s>\n", c.ID, title.Escape(found), c.Kind, c.UnreadCount, len(msgs), checks)
-		for i := len(msgs) - 1; i >= 0; i-- { // chronological inside a chat
-			writeMessage(&b, f, msgs[i], "")
+		fmt.Fprintf(&b, "\n<chat chat_id=\"%d\" title=\"%s\" type=\"%s\" unread=\"%d\" shown=\"%d\"%s>\n", c.ID, title.Escape(found), c.Kind, c.UnreadCount, len(e.msgs), checks)
+		for _, m := range slices.Backward(e.msgs) { // chronological inside a chat
+			writeMessage(&b, f, m, "")
 		}
 		b.WriteString("</chat>\n")
 	}
-	return b.String(), len(chats), nil
+	return b.String()
 }

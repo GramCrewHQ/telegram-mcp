@@ -90,7 +90,7 @@ func rpcCall(name, args string) string {
 }
 
 // testdata/v0.2.0.json holds the answers of version 0.2.0. Scripts read this form.
-func TestAnswersAreThoseOfV020(t *testing.T) {
+func TestAnswersWithoutTheTokenSaverAreThoseOfV020(t *testing.T) {
 	raw, err := os.ReadFile("testdata/v0.2.0.json")
 	if err != nil {
 		t.Fatal(err)
@@ -99,14 +99,23 @@ func TestAnswersAreThoseOfV020(t *testing.T) {
 	if err := json.Unmarshal(raw, &want); err != nil || len(want) != len(goldenCalls) {
 		t.Fatal(err, len(want))
 	}
-	list := twoAccounts(t)
-	s, err := NewCoreServer("0.2.0", Deps{Accounts: func() []Account { return list }, Now: func() time.Time { return now }})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for i, body := range goldenCalls {
-		if got := s.Handle(context.Background(), []byte(body)); !bytes.Equal(got, want[i]) {
-			t.Errorf("%s\n got %s\nwant %s", body, got, want[i])
+	for name, d := range withoutTokenSaver(t) {
+		s, err := NewCoreServer("0.2.0", d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, body := range goldenCalls {
+			if got := s.Handle(context.Background(), []byte(body)); !bytes.Equal(got, want[i]) {
+				t.Errorf("%s: %s\n got %s\nwant %s", name, body, got, want[i])
+			}
 		}
 	}
+}
+
+func withoutTokenSaver(t *testing.T) map[string]Deps {
+	list := twoAccounts(t)
+	d := Deps{Accounts: func() []Account { return list }, Now: func() time.Time { return now }}
+	off := d
+	off.TokenSaver = func() bool { return false }
+	return map[string]Deps{"not set": d, "off": off}
 }

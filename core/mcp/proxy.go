@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 )
 
@@ -17,7 +18,10 @@ import (
 const NotRunningMessage = "GramCrew is not running. Open the GramCrew app or run `gramcrew serve` on this computer and try again."
 
 // Target is an MCP endpoint and the token it expects.
-type Target struct{ Endpoint, Token string }
+type Target struct {
+	Endpoint, Token string
+	TokenSaver      *bool // see TokenSaverHeader; nil leaves it to the instance
+}
 
 // Resolve finds the GramCrew instance to use. RunProxy asks for the first
 // message, and again when the instance it was using is gone.
@@ -139,6 +143,9 @@ func (p *proxy) post(ctx context.Context, line []byte) ([]byte, error) {
 	req.Header.Set("Authorization", "Bearer "+p.target.Token)
 	if p.session != "" {
 		req.Header.Set(SessionHeader, p.session)
+	}
+	if on := p.target.TokenSaver; on != nil {
+		req.Header.Set(TokenSaverHeader, strconv.FormatBool(*on))
 	}
 	res, err := p.client.Do(req)
 	if err != nil {

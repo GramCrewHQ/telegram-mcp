@@ -67,6 +67,9 @@ type Chat struct {
 	TopMsgID int `json:"-"`
 }
 
+// NoText is the text of a message that has only an attachment.
+const NoText = "[attachment]"
+
 // Message is a stored Telegram message.
 type Message struct {
 	ChatID     int64     `json:"chat_id"`

@@ -12,7 +12,7 @@ import (
 )
 
 func fixed(endpoint, token string) Resolve {
-	return func(context.Context) (Target, error) { return Target{endpoint, token}, nil }
+	return func(context.Context) (Target, error) { return Target{Endpoint: endpoint, Token: token}, nil }
 }
 
 // The instance behind the proxy can change while an AI app keeps running:
@@ -22,7 +22,7 @@ func TestProxyMovesToTheNextInstance(t *testing.T) {
 	second, _, _ := setup(t)
 	one, two := httptest.NewServer(first.HTTPHandler("one")), httptest.NewServer(second.HTTPHandler("two"))
 	defer two.Close()
-	targets := []Target{{one.URL + "/mcp", "one"}, {two.URL + "/mcp", "two"}}
+	targets := []Target{{Endpoint: one.URL + "/mcp", Token: "one"}, {Endpoint: two.URL + "/mcp", Token: "two"}}
 	asked := 0
 	resolve := func(context.Context) (Target, error) { asked++; return targets[min(asked, 2)-1], nil }
 
