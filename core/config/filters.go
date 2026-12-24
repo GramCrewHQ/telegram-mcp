@@ -22,13 +22,7 @@ type FilterOverrides struct {
 
 // clone keeps the caller's variables out of the configuration.
 func (o FilterOverrides) clone() FilterOverrides {
-	for _, p := range []**bool{&o.Secrets, &o.UnsafeContent} {
-		if *p != nil {
-			v := **p
-			*p = &v
-		}
-	}
-	return o
+	return FilterOverrides{copied(o.Secrets), copied(o.UnsafeContent)}
 }
 
 // or fills what o leaves open from next.
@@ -50,18 +44,26 @@ func (o FilterOverrides) apply(f safety.Filters) safety.Filters {
 func (o FilterOverrides) Agree(f safety.Filters) bool { return o.apply(f) == f }
 
 func filtersFromEnv(getenv func(string) string) (o FilterOverrides, err error) {
-	for name, to := range map[string]**bool{EnvFilterSecrets: &o.Secrets, EnvFilterUnsafeContent: &o.UnsafeContent} {
-		v := getenv(name)
-		if v == "" {
-			continue
-		}
-		on, err := strconv.ParseBool(v)
-		if err != nil {
-			return FilterOverrides{}, fmt.Errorf("config: %s must be true or false, not %q", name, v)
-		}
-		*to = &on
+	if o.Secrets, err = switchFromEnv(getenv, EnvFilterSecrets); err != nil {
+		return FilterOverrides{}, err
+	}
+	if o.UnsafeContent, err = switchFromEnv(getenv, EnvFilterUnsafeContent); err != nil {
+		return FilterOverrides{}, err
 	}
 	return o, nil
+}
+
+// switchFromEnv is nil when the variable is not set.
+func switchFromEnv(getenv func(string) string, name string) (*bool, error) {
+	v := getenv(name)
+	if v == "" {
+		return nil, nil
+	}
+	on, err := strconv.ParseBool(v)
+	if err != nil {
+		return nil, fmt.Errorf("config: %s must be true or false, not %q", name, v)
+	}
+	return &on, nil
 }
 
 // Filters says what is hidden from the AI. Command line flags win over the

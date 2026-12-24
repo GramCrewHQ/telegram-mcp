@@ -104,6 +104,7 @@ type file struct {
 
 	FilterSecrets       *bool `json:"filter_secrets,omitempty"` // nil: on, see Filters
 	FilterUnsafeContent *bool `json:"filter_unsafe_content,omitempty"`
+	TokenSaver          *bool `json:"token_saver,omitempty"` // nil: on, see TokenSaver
 
 	extra map[string]json.RawMessage
 }
@@ -160,9 +161,13 @@ type Config struct {
 	dir    string
 	getenv func(string) string
 
-	env   FilterOverrides // set by the environment
-	mu    sync.Mutex
-	flags FilterOverrides // set by OverrideFilters
+	env FilterOverrides // set by the environment
+
+	mu             sync.Mutex
+	flags          FilterOverrides // set by OverrideFilters
+	envTokenSaver  *bool           // set by the environment
+	flagTokenSaver *bool           // set by OverrideTokenSaver
+
 	f     file
 	creds Credentials // zero while none are set
 }
@@ -200,7 +205,11 @@ func Open(dir string, getenv func(string) string) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	c := &Config{dir: dir, getenv: getenv, env: env, f: file{Accounts: []Account{}}}
+	saver, err := switchFromEnv(getenv, EnvTokenSaver)
+	if err != nil {
+		return nil, err
+	}
+	c := &Config{dir: dir, getenv: getenv, env: env, envTokenSaver: saver, f: file{Accounts: []Account{}}}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
