@@ -265,7 +265,7 @@ func TestTopMsgIDFollowsTheLatestChatList(t *testing.T) {
 	}
 }
 
-// An index written before Item 253 gains the column and keeps everything
+// An index without the top_msg_id column gains it and keeps everything
 // else; opening it again changes nothing.
 func TestTopMsgIDColumnIsAddedToAnOldIndex(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "index.db")

@@ -13,7 +13,7 @@ import (
 	"github.com/gotd/td/tgerr"
 )
 
-// Item 255: between the scan and the password form lie a few round trips and,
+// Between the scan and the password form lie a few round trips and,
 // for an account in another data centre, a whole new connection. The screen
 // hears about the scan at once, before any of that, and that reconnect does
 // not wait out the jitter meant for several accounts.

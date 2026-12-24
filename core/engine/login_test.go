@@ -256,7 +256,7 @@ func TestTwoStepLoginRetriesInPlace(t *testing.T) {
 	afterWrong := strings.Join(fake.calls[before:], " ")
 	fake.mu.Unlock()
 	// A rejection is confirmed with the session once (it may be the answer to
-	// a resend of a password that already signed in, item 255).
+	// a resend of a password that already signed in).
 	if afterWrong != "account.getPassword auth.checkPassword users.getUsers" {
 		t.Fatalf("one check, then one look at the session: %s", afterWrong)
 	}
@@ -329,7 +329,7 @@ func TestLostPasswordReplyStillSignsIn(t *testing.T) {
 	waitStatus(t, s, "signed in", func(st mtproto.Status) bool { return st.Phase == mtproto.PhaseReady })
 }
 
-// Item 255: gotd sends auth.checkPassword again when the connection drops
+// gotd sends auth.checkPassword again when the connection drops
 // before the acknowledgement. The first copy may have signed in already, and
 // the second is then rejected: that must not read as a wrong password.
 func TestRejectedResendOfAcceptedPasswordSignsIn(t *testing.T) {
@@ -349,7 +349,7 @@ func TestRejectedResendOfAcceptedPasswordSignsIn(t *testing.T) {
 }
 
 // A new try clears the last one's message at once: a status read while the
-// password is being checked must not carry the old "didn't work" (item 255).
+// password is being checked must not carry the old "didn't work".
 func TestNewPasswordTryClearsTheOldError(t *testing.T) {
 	fake := &fakeTelegram{}
 	s, _ := signIn(t, fake)
