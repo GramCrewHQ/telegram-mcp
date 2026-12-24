@@ -7,11 +7,11 @@
     "source": "github"
   },
   "websiteUrl": "https://gramcrew.com",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "packages": [
     {
       "registryType": "oci",
-      "identifier": "ghcr.io/gramcrewhq/telegram-mcp:v0.1.0",
+      "identifier": "ghcr.io/gramcrewhq/telegram-mcp:v0.2.0",
       "transport": { "type": "stdio" },
       "runtimeHint": "docker",
       "runtimeArguments": [
@@ -39,7 +39,7 @@
     {
       "registryType": "npm",
       "identifier": "@gramcrew/telegram-mcp",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "transport": { "type": "stdio" },
       "packageArguments": [
         { "type": "positional", "value": "mcp", "isRequired": true }

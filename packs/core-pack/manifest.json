@@ -1,7 +1,7 @@
 {
   "id": "core",
   "name": "GramCrew Core",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Read, search and draft in the Telegram chats you connected. Never sends, never marks anything as read.",
   "permissions": ["messages:read", "drafts:write"],
   "tools": [

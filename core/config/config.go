@@ -30,7 +30,7 @@ import (
 
 // Version is the version, set at build time with
 // -ldflags "-X github.com/GramCrewHQ/telegram-mcp/core/config.Version=0.1.0".
-var Version = "0.1.0-dev"
+var Version = "0.2.0-dev"
 
 // Environment variables.
 const (
