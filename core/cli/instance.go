@@ -94,8 +94,8 @@ func busy(err error) error {
 // process itself for as long as nobody else is there.
 type host struct {
 	patience time.Duration // how long to wait for an instance that is starting or stopping
-	filters  config.FilterOverrides
-	warn     func(error) // tells the user, without stopping
+	overrides
+	warn func(error) // tells the user, without stopping
 
 	mu       sync.Mutex
 	eng      *engine.Engine
@@ -116,13 +116,14 @@ func (h *host) resolve(ctx context.Context) (mcp.Target, error) {
 		if err != nil {
 			return mcp.Target{}, err
 		}
-		cfg.OverrideFilters(h.filters)
+		h.apply(cfg)
+		form := cfg.TakeTokenSaver() // for this connection, see mcp.TokenSaverHeader
 		d, found := daemon.Discover(ctx, cfg.Dir())
 		if found == nil {
 			st, err := d.Status(ctx)
 			if err == nil {
-				err = h.checkFilters(cfg, st.Filters)
-			} else if cfg.ForcedFilters() == (config.FilterOverrides{}) {
+				err = h.check(cfg, form, st.Filters, st.TokenSaver)
+			} else if cfg.ForcedFilters() == (config.FilterOverrides{}) && (form == nil || !*form) {
 				// Nothing was asked for that could be ignored.
 				if h.warn != nil && cfg.Filters() != (safety.Filters{}) {
 					h.warn(errUnknownFilters)
@@ -133,7 +134,7 @@ func (h *host) resolve(ctx context.Context) (mcp.Target, error) {
 				return mcp.Target{}, err
 			}
 			url, token := d.MCP()
-			return mcp.Target{Endpoint: url, Token: token}, nil
+			return mcp.Target{Endpoint: url, Token: token, TokenSaver: form}, nil
 		}
 		// daemon.json is only a hint. The lock decides whether this process
 		// may open Telegram: with a free lock, a damaged file is a leftover
@@ -143,7 +144,7 @@ func (h *host) resolve(ctx context.Context) (mcp.Target, error) {
 			continue
 		case errors.Is(err, mcp.ErrPortInUse):
 			// An app version without daemon.json; it takes the MCP token.
-			if err := h.checkFilters(cfg, nil); err != nil {
+			if err := h.check(cfg, form, nil, nil); err != nil {
 				return mcp.Target{}, err
 			}
 			return mcp.Target{Endpoint: mcp.Endpoint(cfg.MCPPort()), Token: cfg.MCPToken()}, nil
@@ -170,6 +171,18 @@ var (
 	errNoFilters      = errors.New("the running GramCrew instance is too old to hide secrets and unsafe messages from the AI. Update it, or quit it so that this version takes over (the desktop app or `gramcrew serve`)")
 	errUnknownFilters = errors.New("the running GramCrew instance did not say whether it hides secrets and unsafe messages from the AI. If this keeps happening, restart it")
 )
+
+var errNoTokenSaver = errors.New("the running GramCrew instance is too old for the token saver. Update it, or quit it so that this version takes over (the desktop app or `gramcrew serve`)")
+
+// check compares what the running instance reports with the settings of this
+// process. tokenSaver is nil if it is too old to have one, and then always
+// gives the long form. form is what this command asks for.
+func (h *host) check(cfg *config.Config, form *bool, filters *safety.Filters, tokenSaver *bool) error {
+	if form != nil && *form && tokenSaver == nil {
+		return errNoTokenSaver
+	}
+	return h.checkFilters(cfg, filters)
+}
 
 // checkFilters compares the filters of the running instance (nil: it has
 // none) with the settings of this process.
@@ -229,11 +242,11 @@ func (h *host) stop() {
 	}
 }
 
-func runMCP(filters config.FilterOverrides, in io.Reader, out, errs io.Writer) error {
+func runMCP(o overrides, in io.Reader, out, errs io.Writer) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	h := newHost(hostPatience)
-	h.filters = filters
+	h.overrides = o
 	warned := false
 	h.warn = func(err error) {
 		if !warned {

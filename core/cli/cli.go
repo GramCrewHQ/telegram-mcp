@@ -53,10 +53,12 @@ Usage:
                                    Save your own Telegram app credentials (asks if you leave them out)
   gramcrew version
 
-What the AI gets to see (for mcp and serve, both on by default):
+What the AI gets to see (for mcp and serve, all on by default):
   --filter-secrets=false         Show passwords, API keys and other secrets in messages
   --filter-unsafe-content=false  Show messages that look like shell commands or prompt
                                  injection, with a warning, instead of hiding them
+  --token-saver=false            Return messages and chats in the longer tagged and JSON
+                                 form, for scripts that read it
 
 ACCOUNT and NAME are an account ID, alias or @username.
 `
@@ -70,12 +72,12 @@ func Main(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	var err error
 	switch args[0] {
 	case "mcp", mcp.ProxyArg: // the setup prompt of the desktop app uses the longer name
-		var filters config.FilterOverrides
-		if filters, err = filterFlags(args[1:]); err != nil {
+		var o overrides
+		if o, err = servingFlags(args[1:]); err != nil {
 			fmt.Fprintln(stderr, "gramcrew:", err)
 			return 2
 		}
-		err = runMCP(filters, stdin, stdout, stderr)
+		err = runMCP(o, stdin, stdout, stderr)
 	case "status":
 		asJSON := len(args) == 2 && args[1] == "--json"
 		if len(args) != 1 && !asJSON {
@@ -248,10 +250,10 @@ func runServe(args []string, stdout, stderr io.Writer) error {
 	if asJSON {
 		out = stderr
 	}
-	var filters config.FilterOverrides
+	var given overrides
 	if args[0] == "serve" {
 		var err error
-		if filters, err = filterFlags(args[1:]); err != nil {
+		if given, err = servingFlags(args[1:]); err != nil {
 			return err
 		}
 	}
@@ -262,7 +264,7 @@ func runServe(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	cfg.OverrideFilters(filters)
+	given.apply(cfg)
 	var remove int64
 	if args[0] == "logout" {
 		for _, a := range cfg.Accounts() {
@@ -466,19 +468,53 @@ func readLine(ctx context.Context, needed func() bool) (string, error) {
 	}
 }
 
-// filterFlags parses the options of mcp and serve.
+// overrides are the settings that mcp and serve take as options.
+type overrides struct {
+	filters    config.FilterOverrides
+	tokenSaver *bool
+}
+
+func (o overrides) apply(cfg *config.Config) {
+	cfg.OverrideFilters(o.filters)
+	cfg.OverrideTokenSaver(o.tokenSaver)
+}
+
+// servingFlags parses the options of mcp and serve.
+func servingFlags(args []string) (o overrides, err error) {
+	var rest []string
+	for _, arg := range args {
+		if name, _, _ := strings.Cut(arg, "="); name != "--token-saver" {
+			rest = append(rest, arg)
+		} else if err := setSwitch(&o.tokenSaver, arg); err != nil {
+			return overrides{}, err
+		}
+	}
+	o.filters, err = filterFlags(rest)
+	return o, err
+}
+
+// setSwitch reads --name, --name=true or --name=false, once.
+func setSwitch(to **bool, arg string) error {
+	_, value, given := strings.Cut(arg, "=")
+	on, err := strconv.ParseBool(value)
+	if !given {
+		on, err = true, nil
+	}
+	if to == nil || *to != nil || err != nil {
+		return fmt.Errorf("unexpected %q; the options are --filter-secrets=true|false, --filter-unsafe-content=true|false and --token-saver=true|false", arg)
+	}
+	*to = &on
+	return nil
+}
+
+// filterFlags parses the options for the filters.
 func filterFlags(args []string) (o config.FilterOverrides, err error) {
 	for _, arg := range args {
-		name, value, given := strings.Cut(arg, "=")
+		name, _, _ := strings.Cut(arg, "=")
 		to := map[string]**bool{"--filter-secrets": &o.Secrets, "--filter-unsafe-content": &o.UnsafeContent}[name]
-		on, err := strconv.ParseBool(value)
-		if !given {
-			on, err = true, nil
+		if err := setSwitch(to, arg); err != nil {
+			return config.FilterOverrides{}, err
 		}
-		if to == nil || *to != nil || err != nil {
-			return config.FilterOverrides{}, fmt.Errorf("unexpected %q; the options are --filter-secrets=true|false and --filter-unsafe-content=true|false", arg)
-		}
-		*to = &on
 	}
 	return o, nil
 }
