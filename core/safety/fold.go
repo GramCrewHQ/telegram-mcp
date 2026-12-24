@@ -29,6 +29,11 @@ var lookalikes = func() map[rune]rune {
 	return m
 }()
 
+// Fold returns what text looks like to the rules, see fold. Texts that only
+// differ in case, spacing, invisible characters or similar letters become the
+// same. It is for comparing, not for showing.
+func Fold(text string) string { return fold(text, false) }
+
 // fold rewrites text into the form the rules are written for, so that case,
 // spacing, invisible characters, lookalike letters and shell quoting don't
 // change the outcome. Letters become lower-case ASCII where possible, a run of
