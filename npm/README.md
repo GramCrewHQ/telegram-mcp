@@ -6,7 +6,17 @@
 
 It can't send messages. It can't mark anything as read. Both are blocked in code before a request leaves your machine.
 
-## Quickstart
+## Install
+
+### Option 1: the free desktop app, nothing to register
+
+Open [GramCrew](https://gramcrew.com), sign in and select chats. While it runs, the CLI uses its connection. Install the npm package below and skip credential setup, login and sync.
+
+### Option 2: GramCrew Cloud (no Telegram API keys needed, free starter tier)
+
+Open [app.gramcrew.com](https://app.gramcrew.com) on your phone or the web and select chats. Connect your MCP client to `https://mcp.gramcrew.com/mcp` using OAuth. GramCrew hosts the connection. Skip the local setup below.
+
+### Option 3: the CLI on its own, with your own free credentials
 
 You need Node.js 18 or newer on macOS (Apple silicon or Intel), Linux (x64 or arm64) or Windows (x64).
 
@@ -26,8 +36,6 @@ gramcrew allow 123456789 -100987   # connect exactly these chats
 
 Can't scan a QR code? `gramcrew login --phone --alias Work` signs you in with your phone number and the 5-digit code Telegram sends you.
 
-Don't want to register anything? The [desktop app](https://gramcrew.com/download) brings its own registration. While it runs, you can skip the first three commands.
-
 Add it to Claude Code:
 
 ```bash
@@ -43,6 +51,19 @@ For Claude Desktop and most other clients, add this to the MCP settings:
   }
 }
 ```
+
+## Agent Skills & Plugins
+
+For local use, sign in and connect chats first. Keep `gramcrew` on your PATH for the Claude Code and Gemini CLI integrations. Choose one way to register the MCP server per client.
+
+- Claude Code from the repository root: `claude --plugin-dir .`
+- ClawHub after publication: `clawhub install gramcrew-morning-brief`
+- skills.sh: `npx skills add GramCrewHQ/telegram-mcp --skill gramcrew-morning-brief`
+- Hermes Agent: `hermes mcp add gramcrew --command gramcrew --args mcp` then `hermes skills install GramCrewHQ/telegram-mcp/skills/gramcrew-morning-brief`
+- Gemini CLI: `gemini extensions install https://github.com/GramCrewHQ/telegram-mcp`
+- Claude Desktop after the next release: open [gramcrew-telegram-mcp.mcpb](https://github.com/GramCrewHQ/telegram-mcp/releases/latest/download/gramcrew-telegram-mcp.mcpb) and choose Install. The launcher checks the downloaded binary archive against the release SHA256SUMS.txt.
+
+The [four skills](https://github.com/GramCrewHQ/telegram-mcp/tree/main/skills) cover morning briefs, client actions, reply drafts and cross-chat search. Standalone skills need a GramCrew MCP connection.
 
 ## Safety guardrails
 

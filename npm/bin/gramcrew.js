@@ -152,32 +152,43 @@ async function install({ version, target, dir, download, log }) {
   return file;
 }
 
-function run(file, args) {
-  const child = spawn(file, args, { stdio: 'inherit' });
+function run(file, args, pipeStreams) {
+  // Register before spawn: the binary can report ready before spawn returns.
   // Ctrl+C in a terminal already reaches the binary. Without a terminal, an
   // MCP client signals only this process.
   process.on('SIGINT', () => { if (!process.stdin.isTTY) child.kill('SIGINT'); });
   for (const signal of ['SIGTERM', 'SIGHUP']) process.on(signal, () => child.kill(signal));
 
+  const child = spawn(file, args, { stdio: pipeStreams ? 'pipe' : 'inherit' });
+  if (pipeStreams) {
+    // Desktop can provide JS streams instead of the host's file descriptors.
+    child.stdin.on('error', (err) => {
+      // A child that exits before initialize reports its own reason on stderr.
+      if (err.code !== 'EPIPE' && err.code !== 'ECONNRESET') throw err;
+    });
+    process.stdin.pipe(child.stdin);
+    child.stdout.pipe(process.stdout);
+    child.stderr.pipe(process.stderr);
+  }
   child.on('error', (err) => {
     log(`Could not start ${file}: ${err.message}`);
     process.exit(1);
   });
-  child.on('exit', (code, signal) => {
+  child.on(pipeStreams ? 'close' : 'exit', (code, signal) => {
     if (!signal) process.exit(code);
     process.removeAllListeners(signal);
     process.kill(process.pid, signal);
   });
 }
 
-async function main() {
+async function main(args = process.argv.slice(2), pipeStreams = false) {
   const { version } = require('../package.json');
   const target = releaseTarget(process.platform, process.arch);
   const dir = cacheDir(version, process.platform, process.env, os.homedir());
-  run(await install({ version, target, dir, download, log }), process.argv.slice(2));
+  run(await install({ version, target, dir, download, log }), args, pipeStreams);
 }
 
-module.exports = { archiveName, cacheDir, extractBinary, install, releaseTarget, verifyChecksum };
+module.exports = { main, archiveName, cacheDir, extractBinary, install, releaseTarget, verifyChecksum };
 
 if (require.main === module) {
   main().catch((err) => {
