@@ -17,6 +17,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
 
 	"github.com/GramCrewHQ/telegram-mcp/core/config"
 	"github.com/GramCrewHQ/telegram-mcp/core/daemon"
@@ -43,6 +44,10 @@ Usage:
   gramcrew chats [--account NAME]  List chats and whether they are connected
   gramcrew allow [--account NAME] ID [ID...]
                                    Connect exactly these chats, sync rules off ("allow none" clears)
+  gramcrew rules [--account NAME] [RULE on|off ...]
+                                   Show or change which chats connect by themselves. RULE is
+                                   dms, bots, groups or channels. Folders are chosen in the
+                                   desktop app
   gramcrew mcp                     MCP server over stdio, for AI apps that start a command
   gramcrew serve                   Keep running: Telegram sync and the local MCP endpoint
   gramcrew endpoint                Print the local MCP endpoint and access token
@@ -100,6 +105,8 @@ func Main(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		err = runChats(args[1:], stdout)
 	case "allow":
 		err = runAllow(args[1:], stdout)
+	case "rules":
+		err = runRules(args[1:], stdout)
 	case "endpoint":
 		err = runEndpoint(stdout)
 	case "config":
@@ -172,9 +179,199 @@ func runChats(args []string, out io.Writer) error {
 		if c.Selected {
 			mark = "✓ "
 		}
-		fmt.Fprintf(out, "%s%-16d %-8s %s\n", mark, c.ID, c.Kind, c.Title)
+		fmt.Fprintf(out, "%s%-16d %-8s %s\n", mark, c.ID, chatType(c), chatName(c))
+	}
+	fmt.Fprintf(out, "🔒 %-15d %-8s Telegram login codes: this chat can never be connected\n", store.TelegramServiceNotificationsUserID, "user")
+	if on := rulesOn(list.Rules); len(on) > 0 {
+		fmt.Fprintf(out, "\nConnected by themselves: %s. See `gramcrew rules`.\n", strings.Join(on, ", "))
+	}
+	if list.NotListed > 0 {
+		fmt.Fprintf(out, "\n%d more chat(s) without recent messages are not listed. A chat appears here when it gets a new message.\n", list.NotListed)
 	}
 	return nil
+}
+
+func chatType(c store.Chat) string {
+	switch {
+	case c.Bot:
+		return "bot"
+	case c.BotUnknown:
+		return "user/bot"
+	}
+	return c.Kind
+}
+
+// maxTitle keeps a chat on one line of a terminal.
+const maxTitle = 60
+
+// chatName tells chats apart that have the same title, or none. Other people
+// write titles, so nothing in them may move the cursor or start a line.
+func chatName(c store.Chat) string {
+	name := strings.Join(strings.Fields(strings.Map(func(r rune) rune {
+		if !unicode.IsPrint(r) {
+			return ' '
+		}
+		return r
+	}, c.Title)), " ")
+	if r := []rune(name); len(r) > maxTitle {
+		name = string(r[:maxTitle-1]) + "…"
+	}
+	if name == "" {
+		name = "(no title)"
+	}
+	if c.Username != "" {
+		name += " @" + c.Username
+	}
+	switch {
+	case c.SyncSource == store.SourceExcluded:
+		name += "  (excluded)"
+	case c.Kind == store.KindOther && !c.Selected:
+		name += "  (no rule covers this kind of chat)"
+	case c.LiveOnly:
+		name += "  (new messages only, no history)"
+	}
+	return name
+}
+
+// ruleNames are the rules for a kind of chat, as `gramcrew rules` takes them.
+var ruleNames = []struct {
+	name, title, covers string
+	on                  func(store.SyncRules) bool
+	change              func(*store.RuleChange) **bool
+}{
+	{"dms", "All DMs", "private chats with people, and Saved Messages", func(r store.SyncRules) bool { return r.AutoAllDMs }, func(c *store.RuleChange) **bool { return &c.DMs }},
+	{"bots", "All Bots", "private chats with bots", func(r store.SyncRules) bool { return r.AutoAllBots }, func(c *store.RuleChange) **bool { return &c.Bots }},
+	{"groups", "All Groups", "every kind of group you are in, but no channels", func(r store.SyncRules) bool { return r.AutoAllGroups }, func(c *store.RuleChange) **bool { return &c.Groups }},
+	{"channels", "All Channels", "broadcast channels", func(r store.SyncRules) bool { return r.AutoAllChannels }, func(c *store.RuleChange) **bool { return &c.Channels }},
+}
+
+func rulesOn(r store.SyncRules) []string {
+	var on []string
+	for _, rule := range ruleNames {
+		if rule.on(r) {
+			on = append(on, rule.title)
+		}
+	}
+	if n := len(r.AutoFolderIDs); n > 0 {
+		on = append(on, fmt.Sprintf("%d folder(s)", n))
+	}
+	return on
+}
+
+var errRulesUsage = errors.New("usage: rules [--account NAME] [dms|bots|groups|channels on|off ...] [folder-channels on]")
+
+// ruleFlags parses pairs such as "groups on".
+func ruleFlags(args []string) (c store.RuleChange, folderChannels bool, err error) {
+	for ; len(args) >= 2; args = args[2:] {
+		on := args[1] == "on"
+		if !on && args[1] != "off" {
+			return c, false, errRulesUsage
+		}
+		if args[0] == "folder-channels" && on {
+			folderChannels = true
+			continue
+		}
+		known := false
+		for _, rule := range ruleNames {
+			if to := rule.change(&c); rule.name == args[0] && *to == nil {
+				*to, known = &on, true
+			}
+		}
+		if !known {
+			return c, false, errRulesUsage
+		}
+	}
+	if len(args) != 0 {
+		return c, false, errRulesUsage
+	}
+	return c, folderChannels, nil
+}
+
+func runRules(args []string, out io.Writer) error {
+	sel, args, err := accountFlag(args)
+	if err != nil {
+		return err
+	}
+	change, folderChannels, err := ruleFlags(args)
+	if err != nil {
+		return err
+	}
+	var rules store.SyncRules
+	note := ""
+	// Reads the rules, and changes them if asked to. fetches says when the
+	// messages of chats that a rule adds are fetched.
+	run := func(a config.Account, fetches string, read func() (store.SyncRules, error), write func(store.RuleChange) (store.SyncRules, error)) (err error) {
+		if rules, err = read(); err != nil || len(args) == 0 {
+			return err
+		}
+		if folderChannels {
+			change.FolderChannels = rules.FoldersWithoutChannels
+		}
+		if change.Empty() {
+			note = "Nothing to change: your folders already include their channels.\n"
+			return nil
+		}
+		adds := len(change.FolderChannels) > 0
+		for _, rule := range ruleNames {
+			on := *rule.change(&change)
+			adds = adds || on != nil && *on
+		}
+		switch {
+		case !adds:
+			note = "Saved.\n"
+		case a.SyncPaused:
+			note = "Saved. This account is paused; new chats sync once it is resumed.\n"
+		default:
+			note = "Saved. New chats sync " + fetches + ".\n"
+		}
+		rules, err = write(change)
+		return err
+	}
+	err = withIndex(sel, func(ctx context.Context, d *daemon.Client, a config.Account) error {
+		id := strconv.FormatInt(a.ID, 10)
+		return run(a, "now", func() (store.SyncRules, error) {
+			chats, err := d.Chats(ctx, id)
+			return chats.Rules, err
+		}, func(c store.RuleChange) (store.SyncRules, error) { return d.ChangeRules(ctx, id, c) })
+	}, func(ctx context.Context, a config.Account, st *store.Store) error {
+		return run(a, "the next time GramCrew runs", func() (store.SyncRules, error) { return st.SyncRules(ctx) },
+			func(c store.RuleChange) (store.SyncRules, error) { return st.ChangeRules(ctx, c) })
+	})
+	if errors.Is(err, engine.ErrNoAccount) && len(args) == 0 {
+		fmt.Fprintln(out, "No rules yet. Run `gramcrew login` first.")
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	fmt.Fprint(out, note)
+	printRules(out, rules)
+	return nil
+}
+
+func printRules(out io.Writer, r store.SyncRules) {
+	fmt.Fprintln(out, "Chats that connect by themselves:")
+	for _, rule := range ruleNames {
+		state := "off"
+		if rule.on(r) {
+			state = "on"
+		}
+		fmt.Fprintf(out, "  %-4s %-9s %s: %s\n", state, rule.name, rule.title, rule.covers)
+	}
+	if n := len(r.AutoFolderIDs); n > 0 {
+		fmt.Fprintf(out, "  %-4s %-9s %d Telegram folder(s), chosen in the desktop app\n", "on", "folders", n)
+	}
+	if n := len(r.FoldersWithoutChannels); n > 0 {
+		fmt.Fprintf(out, "       %d of them without channels, as when you chose them. To add those: gramcrew rules folder-channels on\n", n)
+	}
+	fmt.Fprintln(out, "  🔒   Telegram login codes (chat 777000) can never be connected")
+	if n := len(r.ManualExcludeIDs); n > 0 {
+		fmt.Fprintf(out, "%d chat(s) stay out although a rule covers them.\n", n)
+	}
+	if n := len(r.ManualIncludeIDs); n > 0 {
+		fmt.Fprintf(out, "%d chat(s) are connected one by one.\n", n)
+	}
+	fmt.Fprintln(out, "To change one: gramcrew rules groups on   (or off)")
 }
 
 func readChats(selector string) (out daemon.Chats, err error) {

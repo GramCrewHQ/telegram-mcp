@@ -94,7 +94,11 @@ func ReadChats(ctx context.Context, a config.Account, st *store.Store) (daemon.C
 		return daemon.Chats{}, err
 	}
 	chats, err := st.ListChats(ctx)
-	return daemon.Chats{Account: mcp.Identity{ID: a.ID, Alias: a.Alias, Username: a.Username}, Rules: rules, Chats: chats}, err
+	if err != nil {
+		return daemon.Chats{}, err
+	}
+	more, err := st.Counter(ctx, store.CounterChatsNotListed)
+	return daemon.Chats{Account: mcp.Identity{ID: a.ID, Alias: a.Alias, Username: a.Username}, Rules: rules, Chats: chats, NotListed: more}, err
 }
 
 // backend answers the daemon API.
@@ -147,8 +151,27 @@ func (b backend) SetSelected(ctx context.Context, selector string, ids []int64) 
 	if err := st.SetSelected(ctx, ids); err != nil {
 		return err
 	}
-	if run, err := b.e.manager.Get(a.ID); err == nil && run.Runner != nil {
-		run.Runner.RequestSync() // fetch the new chats now
-	}
+	b.sync(a.ID)
 	return nil
+}
+
+// ChangeRules implements daemon.RuleChanger.
+func (b backend) ChangeRules(ctx context.Context, selector string, c store.RuleChange) (store.SyncRules, error) {
+	a, st, release, err := b.open(selector)
+	if err != nil {
+		return store.SyncRules{}, err
+	}
+	defer release()
+	rules, err := st.ChangeRules(ctx, c)
+	if err == nil {
+		b.sync(a.ID)
+	}
+	return rules, err
+}
+
+// sync fetches chats that were just connected.
+func (b backend) sync(id int64) {
+	if run, err := b.e.manager.Get(id); err == nil && run.Runner != nil {
+		run.Runner.RequestSync()
+	}
 }

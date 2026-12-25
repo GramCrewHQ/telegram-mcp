@@ -25,9 +25,12 @@ import (
 
 // Chat kinds.
 const (
-	KindUser    = "user"
-	KindGroup   = "group"
-	KindChannel = "channel"
+	KindUser    = "user"    // a person or a bot, see Chat.Bot
+	KindGroup   = "group"   // a group, supergroup, broadcast group or forum
+	KindChannel = "channel" // a broadcast channel
+	// KindOther is anything else, such as the direct messages of a channel. No
+	// rule covers it: the user opens these chats one by one.
+	KindOther = "other"
 )
 
 // Search limits.
@@ -47,8 +50,12 @@ var ErrIndexReset = errors.New("store: index reset meanwhile")
 
 // Chat is a Telegram dialog known locally.
 type Chat struct {
-	ID         int64  `json:"id"` // marked peer id (user > 0, group < 0, channel <= -1e12)
-	Kind       string `json:"kind"`
+	ID   int64  `json:"id"` // marked peer id (user > 0, group < 0, channel <= -1e12)
+	Kind string `json:"kind"`
+	Bot  bool   `json:"bot,omitempty"` // a private chat with a bot
+	// BotUnknown: a private chat, and no chat list has said yet whether with a
+	// person or a bot (an index from before 0.3.0). It takes both rules.
+	BotUnknown bool   `json:"bot_unknown,omitempty"`
 	Title      string `json:"title"`
 	Username   string `json:"username,omitempty"`
 	AccessHash int64  `json:"-"`
@@ -59,12 +66,20 @@ type Chat struct {
 	LastMessageAt time.Time `json:"last_message_at"`
 	// Synced is true once the chat's history has been fetched at least once.
 	Synced bool `json:"synced"`
-	// LiveOnly: a rule-matched chat past the MaxAutoBackfill most recent;
-	// only messages arriving live are kept (filled by ListChats).
+	// LiveOnly: a rule-matched chat past the most recent ones (see LiveOnly);
+	// only messages arriving live are kept. Coverage says since when.
 	LiveOnly bool `json:"live_only,omitempty"`
+	// MovedTo is the supergroup that this group became. The chat only holds the
+	// messages from before, and is readable if the supergroup is.
+	MovedTo int64 `json:"moved_to,omitempty"`
 	// TopMsgID is the newest message id the latest chat list gave for the
 	// chat; 0 when that list did not include it (see UpsertChats).
 	TopMsgID int `json:"-"`
+	// Behind: the latest chat list has messages newer than the fetched history.
+	Behind bool `json:"-"`
+	// Held: a new supergroup that may be the upgrade of another group. No rule
+	// opens it until Telegram says where it comes from (see ChatList.Held).
+	Held bool `json:"-"`
 }
 
 // NoText is the text of a message that has only an attachment.
@@ -107,7 +122,13 @@ CREATE TABLE IF NOT EXISTS chats (
 	unread_count INTEGER NOT NULL DEFAULT 0,
 	last_message_at INTEGER NOT NULL DEFAULT 0,
 	sync_source TEXT NOT NULL DEFAULT 'none',
-	top_msg_id INTEGER NOT NULL DEFAULT 0
+	top_msg_id INTEGER NOT NULL DEFAULT 0,
+	bot INTEGER,
+	held INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS moved_groups (
+	old_id INTEGER PRIMARY KEY,
+	new_id INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS messages (
 	rowid INTEGER PRIMARY KEY,
@@ -174,6 +195,15 @@ func Open(path string) (*Store, error) {
 		_ = s.Close()
 		return nil, fmt.Errorf("store: migrate chats: %w", err)
 	}
+	// NULL until the next chat list says whether it is a bot.
+	if err := addColumn(s.db, "chats", "bot", `INTEGER`); err != nil {
+		_ = s.Close()
+		return nil, fmt.Errorf("store: migrate chats: %w", err)
+	}
+	if err := addColumn(s.db, "chats", "held", `INTEGER NOT NULL DEFAULT 0`); err != nil {
+		_ = s.Close()
+		return nil, fmt.Errorf("store: migrate chats: %w", err)
+	}
 	// UseWindow has the chats read once more to fill it in.
 	if err := addColumn(s.db, "messages", "attachment", `TEXT NOT NULL DEFAULT ''`); err != nil {
 		_ = s.Close()
@@ -225,55 +255,19 @@ func open(path, schema string) (*Store, error) {
 // Close closes the database.
 func (s *Store) Close() error { return s.db.Close() }
 
-// UpsertChats saves the latest chat list: it inserts or refreshes the chats,
-// then applies the sync rules (a new chat a rule covers is synced right away).
-// A chat missing from this list loses its TopMsgID: the value of an older list
-// would claim that nothing new arrived since.
-func (s *Store) UpsertChats(ctx context.Context, chats []Chat) error {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.ExecContext(ctx, `UPDATE chats SET top_msg_id = 0 WHERE top_msg_id != 0`); err != nil {
-		return err
-	}
-	stmt, err := tx.PrepareContext(ctx, `INSERT INTO chats(id, kind, title, username, access_hash, unread_count, last_message_at, top_msg_id)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(id) DO UPDATE SET kind=excluded.kind, title=excluded.title, username=excluded.username,
-			access_hash=excluded.access_hash, unread_count=excluded.unread_count, last_message_at=excluded.last_message_at,
-			top_msg_id=excluded.top_msg_id`)
-	if err != nil {
-		return err
-	}
-	defer stmt.Close()
-	for _, c := range chats {
-		if c.ID == 0 || !validKind(c.Kind) {
-			return fmt.Errorf("store: invalid chat %d/%q", c.ID, c.Kind)
-		}
-		if c.ID == TelegramServiceNotificationsUserID {
-			continue
-		}
-		if _, err := stmt.ExecContext(ctx, c.ID, c.Kind, c.Title, c.Username, c.AccessHash, c.UnreadCount, unix(c.LastMessageAt), c.TopMsgID); err != nil {
-			return err
-		}
-	}
-	if err := applyRules(ctx, tx); err != nil {
-		return err
-	}
-	return tx.Commit()
+func validKind(k string) bool {
+	return k == KindUser || k == KindGroup || k == KindChannel || k == KindOther
 }
 
-func validKind(k string) bool { return k == KindUser || k == KindGroup || k == KindChannel }
-
-const chatCols = `id, kind, title, username, access_hash, selected, sync_source, unread_count, last_message_at, top_msg_id,
-	EXISTS (SELECT 1 FROM cursors WHERE cursors.chat_id = chats.id)`
+const chatCols = `id, kind, ifnull(bot, 0), bot IS NULL AND kind = '` + KindUser + `', title, username, access_hash, selected, sync_source, unread_count, last_message_at, top_msg_id,
+	EXISTS (SELECT 1 FROM cursors WHERE cursors.chat_id = chats.id), ifnull((SELECT new_id FROM moved_groups WHERE old_id = chats.id), 0),
+	top_msg_id > ifnull((SELECT cursors.top_msg_id FROM cursors WHERE cursors.chat_id = chats.id), 0), held`
 
 func scanChat(sc interface{ Scan(...any) error }) (Chat, error) {
 	var c Chat
 	var sel int
 	var last int64
-	err := sc.Scan(&c.ID, &c.Kind, &c.Title, &c.Username, &c.AccessHash, &sel, &c.SyncSource, &c.UnreadCount, &last, &c.TopMsgID, &c.Synced)
+	err := sc.Scan(&c.ID, &c.Kind, &c.Bot, &c.BotUnknown, &c.Title, &c.Username, &c.AccessHash, &sel, &c.SyncSource, &c.UnreadCount, &last, &c.TopMsgID, &c.Synced, &c.MovedTo, &c.Behind, &c.Held)
 	c.Selected = sel == 1
 	c.LastMessageAt = fromUnix(last)
 	return c, err
@@ -297,9 +291,19 @@ func (s *Store) queryChats(ctx context.Context, where string, args ...any) ([]Ch
 }
 
 // ListChats returns every known chat (selected or not, but never Telegram's
-// service notifications), newest activity first, with LiveOnly filled in.
+// service notifications), newest activity first, with LiveOnly filled in. A
+// group that became a supergroup is not listed: the supergroup decides for both.
 func (s *Store) ListChats(ctx context.Context) ([]Chat, error) {
-	chats, err := s.queryChats(ctx, "WHERE "+notServiceSQL)
+	return s.chatsWithCoverage(ctx, "WHERE "+notServiceSQL+" AND id NOT IN (SELECT old_id FROM moved_groups)")
+}
+
+// SelectedChats returns only allowlisted chats, with LiveOnly filled in. Never nil.
+func (s *Store) SelectedChats(ctx context.Context) ([]Chat, error) {
+	return s.chatsWithCoverage(ctx, "WHERE "+syncedSQL)
+}
+
+func (s *Store) chatsWithCoverage(ctx context.Context, where string) ([]Chat, error) {
+	chats, err := s.queryChats(ctx, where)
 	if err != nil {
 		return nil, err
 	}
@@ -310,9 +314,28 @@ func (s *Store) ListChats(ctx context.Context) ([]Chat, error) {
 	return chats, nil
 }
 
-// SelectedChats returns only allowlisted chats. Never nil.
-func (s *Store) SelectedChats(ctx context.Context) ([]Chat, error) {
-	return s.queryChats(ctx, "WHERE "+syncedSQL)
+// Partial reports whether messages may be missing that a rule-matched chat has
+// in Telegram: its history is not kept up to date, or has yet to be fetched.
+func (c Chat) Partial() bool {
+	return c.MovedTo == 0 && (c.LiveOnly || c.Selected && c.SyncSource == SourceAuto && (!c.Synced || c.Behind))
+}
+
+// Coverage says how complete the messages of a chat are.
+type Coverage struct {
+	Partial bool // see Chat.Partial
+	// Since is the oldest message there is of a partial chat (zero: none yet).
+	Since time.Time
+}
+
+// Coverage returns the zero value for a chat whose history is fetched.
+func (s *Store) Coverage(ctx context.Context, id int64) (Coverage, error) {
+	chats, err := s.SelectedChats(ctx)
+	if err != nil || !slices.ContainsFunc(chats, func(c Chat) bool { return c.ID == id && c.Partial() }) {
+		return Coverage{}, err
+	}
+	var first int64
+	err = s.db.QueryRowContext(ctx, `SELECT ifnull(min(date), 0) FROM messages WHERE chat_id = ?`, id).Scan(&first)
+	return Coverage{true, fromUnix(first)}, err
 }
 
 // SelectedChat returns an allowlisted chat or ErrNotFound.
@@ -661,6 +684,8 @@ func (s *Store) SaveSynced(ctx context.Context, resets int, key, value string) e
 const (
 	// CounterDraftsSaved counts drafts the AI saved (shown on the overview).
 	CounterDraftsSaved = "drafts_saved"
+	// CounterChatsNotListed is how many more chats Telegram has than ListChats.
+	CounterChatsNotListed = "chats_not_listed"
 )
 
 const incrSQL = `INSERT INTO counters(key, value) VALUES (?, 1)
@@ -743,12 +768,12 @@ func (s *Store) WipeAll(ctx context.Context) error {
 	}
 	defer tx.Rollback()
 	for _, q := range []string{`DELETE FROM messages`, `DELETE FROM cursors`, `DELETE FROM meta`, `DELETE FROM chats`, `DELETE FROM ext_kv`, `DELETE FROM counters`,
-		`DELETE FROM folder_chats`, `DELETE FROM sync_rules`, `DELETE FROM account`, `INSERT INTO messages_fts(messages_fts) VALUES ('rebuild')`} {
+		`DELETE FROM folder_chats`, `DELETE FROM moved_groups`, `DELETE FROM sync_rules`, `DELETE FROM account`, `INSERT INTO messages_fts(messages_fts) VALUES ('rebuild')`} {
 		if _, err := tx.ExecContext(ctx, q); err != nil {
 			return err
 		}
 	}
-	if err := saveRules(ctx, tx, SyncRules{}); err != nil { // the next account starts with every rule off
+	if err := saveRules(ctx, tx, SyncRules{}, nil); err != nil { // the next account starts with every rule off
 		return err
 	}
 	if err := tx.Commit(); err != nil {

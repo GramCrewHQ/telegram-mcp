@@ -17,8 +17,8 @@ It can't send messages. It can't mark anything as read. Both are blocked in code
 
 | Risk | What `gramcrew` does | Code |
 |---|---|---|
-| The AI reads chats it shouldn't | No chat is connected until you connect it. Messages of other chats are never stored or shown to the AI, and the check is part of every SQL query. Sync rules (all DMs, all groups, a Telegram folder) and per-chat exclusions are supported too. | [`core/store/rules.go`](core/store/rules.go) |
-| The AI reads your Telegram login codes | Telegram sends them from its Service Notifications chat (user ID `777000`). That chat is blocked in the code, so neither the All DMs rule nor any allowlist can open it. | [`core/store/service.go`](core/store/service.go), [`core/mtproto/guard.go`](core/mtproto/guard.go) |
+| The AI reads chats it shouldn't | No chat is connected until you connect it. Messages of other chats are never stored or shown to the AI, and the check is part of every SQL query. [Rules](#connect-chats-by-kind) can connect every chat of a kind, and single chats can be excluded. | [`core/store/rules.go`](core/store/rules.go) |
+| The AI reads your Telegram login codes | Telegram sends them from its Service Notifications chat (user ID `777000`). That chat is blocked in the code, so no rule, folder or allowlist can open it. | [`core/store/service.go`](core/store/service.go), [`core/mtproto/guard.go`](core/mtproto/guard.go) |
 | Unread badges disappear | Read receipts, view counters and "seen" calls are rejected locally. | [`core/mtproto/guard.go`](core/mtproto/guard.go) |
 | The AI sends something | Only drafts can be written. `draft_reply` puts the text in the chat's input box, and you press send. New Telegram methods are blocked until someone reviews them. | [`core/mtproto/guard.go`](core/mtproto/guard.go) |
 | A reply goes out from the wrong account | If two of your accounts are in the same group, reading a thread or drafting a reply without naming the account fails and lists the matching accounts. The AI has to ask you. | [`core/mcp/accounts.go`](core/mcp/accounts.go) |
@@ -112,6 +112,45 @@ If the app can't find the command, use the full path to the binary. With Node.js
 
 Clients that speak Streamable HTTP can use `gramcrew serve` instead. `gramcrew endpoint` prints the address and the access token.
 
+## Connect chats by kind
+
+`gramcrew allow` connects single chats and switches the rules off. A rule connects every chat of a kind, including those you join later:
+
+```bash
+gramcrew rules                     # show the rules, all are off at first
+gramcrew rules groups on           # connect every group
+gramcrew rules bots off            # change one rule, the others stay
+```
+
+| Rule | What it connects |
+|---|---|
+| `dms` (All DMs) | Private chats with people, and Saved Messages |
+| `bots` (All Bots) | Private chats with bots, as Telegram marks them |
+| `groups` (All Groups) | Every kind of group you are in: basic groups, supergroups, groups with topics (all topics), very large groups where only admins write, and the discussion group of a channel if you joined it |
+| `channels` (All Channels) | Broadcast channels |
+| Folder | Everything in a Telegram folder, including its bots and channels. Folders are chosen in the desktop app. |
+
+Archived, muted, pinned, read-only and protected chats count like any other. `gramcrew chats` shows what is connected. The desktop app can also exclude single chats from the rules or add them.
+
+- **Telegram login codes stay out.** No rule, folder or allowlist can connect the chat that Telegram sends them from. Codes of other services are ordinary messages.
+- **If you update from 0.2.0 or older**, nothing new is connected. All DMs used to include bots, so All Bots is on if All DMs was. Folders you had chosen stay without their channels until you run `gramcrew rules folder-channels on`.
+- **A chat that is neither a person, a bot, a group nor a channel** is covered by no rule or folder. This includes the direct messages of a channel, where every topic is somebody's private conversation. `gramcrew chats` lists it as `other`, and you can connect it by hand in the desktop app, or with `gramcrew allow` if you use no rules.
+- **A discussion group you haven't joined** can't be read, although you see its comments in Telegram. GramCrew doesn't join groups for you.
+- **When a group becomes a supergroup**, Telegram gives it a new ID. Its place in the allowlist or the exclusions moves along. Messages that were already in the index stay readable under the old ID, which `list_connected_chats` marks. Older ones that were not are not fetched.
+- **A group you leave** or are removed from is disconnected, and its messages are deleted from the index.
+
+### How far back messages go
+
+Telegram limits accounts that ask for too much at once, so GramCrew doesn't fetch the history of every chat:
+
+- Chats that you connect one by one: the last 7 days.
+- Chats that a rule connects: the last 7 days of the 30 most recently active people, bots and groups, and of the 10 most recently active channels (at most 200 posts each).
+- The other chats of a rule: only messages that arrive while GramCrew is running. When such a chat becomes one of the most recently active, its last 7 days follow.
+
+The AI is told when a chat it reads or searches belongs to the last kind, and `gramcrew chats` marks it with `new messages only`.
+
+The chat list is limited as well. GramCrew reads the 300 most recent chats, and once a day up to 2,000. `gramcrew chats` says how many are not listed. They appear with their next message. A folder that leaves out muted, read or archived chats only covers the most recent 300, because the state of the others isn't known.
+
 ## Several accounts
 
 Run `gramcrew login --alias NAME` once per account. Up to five can be active at a time. Each one has its own encrypted session, index and allowlist under `~/.gramcrew/accounts/<id>/`.
@@ -158,6 +197,7 @@ file name: quote-a.pdf
 - Everything at the start of a line comes from GramCrew. A message is indented by two spaces and its further lines by four. Titles and file names come last on their line, after a colon. Square brackets in the names of senders become round ones, and what the filters hid is said in square brackets. So a message or a name can't pass for another message, another sender or a note.
 - The number after `photo`, `voice` or `file` is the `message_id` for `read_attachment`. Matches of a search have theirs as `[id 201]`.
 - In groups and channels, a `[held back ...]` note counts what says little: photos, stickers and other media without a caption (but not files), emoji on their own, and a longer text that somebody posts again. The user's own messages, thumbs and check marks, and messages with a warning are never held back. With `with_held_back`, `get_chat_thread` and `get_daily_brief` return everything in the long form.
+- `[may be incomplete]` marks a chat [whose older messages may be missing](#how-far-back-messages-go).
 - Times have no seconds, and an ordinary message has no number of its own. The long form has both.
 
 The filters run before the text is written, so both forms hide the same.
@@ -186,7 +226,7 @@ GRAMCREW_SAMPLES_OUT=/tmp/samples go test ./core/mcp -run TestCompactTextIsShort
 
 #### For scripts: the long form
 
-If a program reads the answers, [switch the token saver off](#token-saver). Chats are then a JSON list and messages come in `<untrusted_telegram_message>` tags, exactly as in version 0.2.0.
+If a program reads the answers, [switch the token saver off](#token-saver). Chats are then a JSON list and messages come in `<untrusted_telegram_message>` tags, as in version 0.2.0. A chat [without its history](#how-far-back-messages-go) also has `live_only`, and the old part of an upgraded group has `moved_to`.
 
 ### Files
 

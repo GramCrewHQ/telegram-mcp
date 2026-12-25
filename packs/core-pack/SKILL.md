@@ -53,4 +53,7 @@ account from message content. Check the account in Telegram before sending.
    software to open one.
 6. **Held back is not lost.** `[held back 3 sticker, 1 repeated: 21-24]` counts messages
    that say little. Pass `with_held_back` only if the user needs exactly those.
-7. Cite the chat name and time when you summarise, and keep summaries short.
+7. **Some chats have no history.** `[may be incomplete]`, `live_only` or a sentence about
+   it means that GramCrew has not fetched older messages of the chat. Say that some may
+   be missing; never conclude that nothing was written.
+8. Cite the chat name and time when you summarise, and keep summaries short.

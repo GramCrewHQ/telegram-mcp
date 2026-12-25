@@ -113,10 +113,11 @@ func TestDialogsAndHistory(t *testing.T) {
 	}}
 	gw := NewGateway(tg.NewClient(Chain(net, Guard())))
 	ctx := context.Background()
-	chats, err := gw.Dialogs(ctx, 100)
+	list, err := gw.Dialogs(ctx, 100)
 	if err != nil {
 		t.Fatal(err)
 	}
+	chats := list.Chats
 	if len(chats) != 3 || chats[0].Title != "Alice" || chats[0].UnreadCount != 2 || chats[1].Kind != store.KindGroup || chats[1].ID != MarkChannel(2) || chats[2].ID != -3 {
 		t.Fatalf("%+v", chats)
 	}
@@ -137,8 +138,16 @@ type fakeAPI struct {
 	diffCalls int
 }
 
-func (f *fakeAPI) Dialogs(ctx context.Context, max int) ([]store.Chat, error) {
-	return []store.Chat{{ID: 1, Kind: store.KindUser, Title: "A"}, {ID: -2, Kind: store.KindGroup, Title: "B"}}, nil
+func (f *fakeAPI) Dialogs(ctx context.Context, max int) (store.ChatList, error) {
+	return store.ChatList{Chats: []store.Chat{{ID: 1, Kind: store.KindUser, Title: "A"}, {ID: -2, Kind: store.KindGroup, Title: "B"}}}, nil
+}
+
+func (f *fakeAPI) Origins(context.Context, []store.Chat) (map[int64]int64, []int64, error) {
+	return nil, nil, nil
+}
+
+func (f *fakeAPI) Lookup(ctx context.Context, chats []store.Chat) (Found, error) {
+	return Found{}, nil
 }
 
 func (f *fakeAPI) History(ctx context.Context, c store.Chat, minID int, since time.Time, max int) ([]store.Message, int, error) {
@@ -236,11 +245,11 @@ func TestDialogsPaginationAlwaysTerminates(t *testing.T) {
 	}
 	net := &recorder{reply: func(in bin.Encoder, out bin.Decoder) error { return respond(page(), out) }}
 	gw := NewGateway(tg.NewClient(Chain(net, Guard())))
-	chats, err := gw.Dialogs(context.Background(), 300)
+	list, err := gw.Dialogs(context.Background(), 300)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(chats) != 100 || net.count() != 1 {
+	if chats := list.Chats; len(chats) != 100 || net.count() != 1 {
 		t.Fatalf("chats=%d calls=%d", len(chats), net.count())
 	}
 }

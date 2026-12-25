@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/gotd/td/tg"
+	"github.com/gotd/td/tgerr"
 
 	"github.com/GramCrewHQ/telegram-mcp/core/attach"
 	"github.com/GramCrewHQ/telegram-mcp/core/store"
@@ -32,8 +34,10 @@ func InputPeer(c store.Chat) (tg.InputPeerClass, error) {
 			return &tg.InputPeerChannel{ChannelID: -c.ID - channelOffset, AccessHash: c.AccessHash}, nil
 		}
 		return &tg.InputPeerChat{ChatID: -c.ID}, nil
-	case store.KindChannel:
-		return &tg.InputPeerChannel{ChannelID: -c.ID - channelOffset, AccessHash: c.AccessHash}, nil
+	case store.KindChannel, store.KindOther:
+		if c.ID <= -channelOffset {
+			return &tg.InputPeerChannel{ChannelID: -c.ID - channelOffset, AccessHash: c.AccessHash}, nil
+		}
 	}
 	return nil, fmt.Errorf("mtproto: unknown chat kind %q", c.Kind)
 }
@@ -48,7 +52,7 @@ type Gateway struct {
 	now    func() time.Time
 
 	mu    sync.Mutex
-	peers map[int64]peerInfo // from the last Dialogs
+	peers map[int64]peerInfo // from every Dialogs so far
 	// peersLoaded: Dialogs ran at least once on this connection.
 	peersLoaded bool
 	selfID      int64
@@ -91,35 +95,41 @@ func (g *Gateway) ReadAttachment(ctx context.Context, c store.Chat, messageID in
 	return attach.Read(WithFastFailFloodWait(ctx, liveFloodWait), g.api, g.fileDC, peer, messageID, o)
 }
 
-// Dialogs lists up to max dialogs (newest first).
-func (g *Gateway) Dialogs(ctx context.Context, max int) ([]store.Chat, error) {
+// Dialogs lists up to limit dialogs (newest first, archived ones too), and which
+// groups moved to a new id or are gone.
+func (g *Gateway) Dialogs(ctx context.Context, limit int) (store.ChatList, error) {
 	var (
-		out        []store.Chat
-		seen       = map[int64]bool{}
+		out        = store.ChatList{Moved: map[int64]int64{}}
+		seen       = map[int64]bool{} // every dialog, listed or not
 		peers      = map[int64]peerInfo{}
+		total      int
+		cut        bool // something was left out
 		offsetDate int
 		offsetID   int
 		offsetPeer tg.InputPeerClass = &tg.InputPeerEmpty{}
 	)
-	for len(out) < max {
+	// Deleted accounts and the like take places on a page. The limit on pages
+	// is for an account with hundreds of them.
+	for page := 0; len(out.Chats) < limit && page < 2*(limit/100+1); page++ {
 		res, err := g.api.MessagesGetDialogs(ctx, &tg.MessagesGetDialogsRequest{
 			OffsetDate: offsetDate, OffsetID: offsetID, OffsetPeer: offsetPeer, Limit: 100,
 		})
 		if err != nil {
-			return nil, err
+			return store.ChatList{}, err
 		}
 		var (
 			dialogs  []tg.DialogClass
 			messages []tg.MessageClass
+			chats    []tg.ChatClass
 			e        entities
 			last     bool
 		)
 		switch d := res.(type) {
 		case *tg.MessagesDialogs:
-			dialogs, messages, e, last = d.Dialogs, d.Messages, newEntities(d.Users, d.Chats), true
+			dialogs, messages, chats, e, last = d.Dialogs, d.Messages, d.Chats, newEntities(d.Users, d.Chats), true
 		case *tg.MessagesDialogsSlice:
-			dialogs, messages, e = d.Dialogs, d.Messages, newEntities(d.Users, d.Chats)
-			last = len(d.Dialogs) < 100
+			dialogs, messages, chats, e = d.Dialogs, d.Messages, d.Chats, newEntities(d.Users, d.Chats)
+			total = d.Count // a page can be short without being the last
 		default:
 			return out, nil
 		}
@@ -140,57 +150,274 @@ func (g *Gateway) Dialogs(ctx context.Context, max int) ([]store.Chat, error) {
 			}
 			msgDates[pid][id] = date
 		}
-		added := 0
-		var lastDialog *tg.Dialog
+		states(chats, &out)
+		described := map[int64]bool{}
+		for _, c := range chats {
+			id, _, _ := stateOf(c)
+			described[id] = true
+		}
+		progress := false
 		for _, dc := range dialogs {
 			d, ok := dc.(*tg.Dialog)
-			if !ok {
+			if !ok { // it stands for chats that may not be here
+				cut = true
 				continue
 			}
-			lastDialog = d
+			id := peerID(d.Peer)
+			if seen[id] {
+				continue
+			}
+			if len(out.Chats) >= limit {
+				cut = true
+				break
+			}
+			seen[id], progress = true, true
 			c, ok := e.chat(d.Peer)
-			if !ok || seen[c.ID] || len(out) >= max {
-				continue
+			if !ok && id < 0 && !described[id] {
+				cut = true // it is there, but Telegram doesn't say what it is
 			}
-			seen[c.ID] = true
-			if c.ID == store.TelegramServiceNotificationsUserID {
-				added++ // not listed, but the next page may start here
+			if !ok || id == store.TelegramServiceNotificationsUserID {
 				continue
 			}
 			if pi, ok := dialogInfo(e, d, g.now()); ok {
+				pi.recent = len(out.Chats) < recentDialogs
 				peers[c.ID] = pi
 			}
-			added++
 			c.UnreadCount, c.TopMsgID = d.UnreadCount, d.TopMessage
 			if date := msgDates[c.ID][d.TopMessage]; date > 0 {
 				c.LastMessageAt = time.Unix(int64(date), 0).UTC()
 			}
-			out = append(out, c)
+			out.Chats = append(out.Chats, c)
 		}
-		// Next page starts after the last dialog of this one, whatever it was.
-		if lastDialog == nil || added == 0 {
+		if last || len(seen) >= total {
+			out.Complete = !cut
 			break
 		}
-		next := msgDates[peerID(lastDialog.Peer)][lastDialog.TopMessage]
-		if next == 0 || (next == offsetDate && lastDialog.TopMessage == offsetID) {
-			break // no usable offset: stop instead of fetching the same page again
+		if len(dialogs) == 0 {
+			break // Telegram counts more than it lists
 		}
-		offsetDate, offsetID = next, lastDialog.TopMessage
-		if c, ok := e.chat(lastDialog.Peer); ok {
-			if p, err := InputPeer(c); err == nil {
-				offsetPeer = p
+		// The next page starts after the last dialog of this one, whatever it
+		// was, that has a date to start from.
+		moved := false
+		for _, dc := range slices.Backward(dialogs) {
+			d, ok := dc.(*tg.Dialog)
+			if !ok {
+				continue
 			}
-		}
-		if last || len(dialogs) == 0 {
+			date := msgDates[peerID(d.Peer)][d.TopMessage]
+			if date == 0 {
+				continue
+			}
+			moved = date != offsetDate || d.TopMessage != offsetID
+			offsetDate, offsetID = date, d.TopMessage
+			if c, ok := e.chat(d.Peer); ok {
+				if p, err := InputPeer(c); err == nil {
+					offsetPeer = p
+				}
+			}
 			break
+		}
+		if !progress || !moved {
+			break // the same page again
 		}
 	}
+	if out.Complete {
+		out.NotListed = new(int)
+	} else if total > 0 {
+		more := max(total-len(seen), 0)
+		out.NotListed = &more
+	}
 	g.rememberPeers(peers)
+	g.forgetPeers(out.Gone)
 	return out, nil
 }
 
+// states adds to l which of the chats moved or are gone.
+func states(chats []tg.ChatClass, l *store.ChatList) {
+	for _, c := range chats {
+		id, to, gone := stateOf(c)
+		switch {
+		case to != 0 && l.Moved != nil:
+			l.Moved[id] = to
+		case gone:
+			l.Gone = append(l.Gone, id)
+		}
+	}
+}
+
+// stateOf says whether a group became the supergroup to, or whether the account
+// is no longer in the chat.
+func stateOf(c tg.ChatClass) (id, to int64, gone bool) {
+	switch c := c.(type) {
+	case *tg.Chat:
+		if ch, ok := c.MigratedTo.(*tg.InputChannel); ok {
+			return MarkChat(c.ID), MarkChannel(ch.ChannelID), false
+		}
+		return MarkChat(c.ID), 0, c.Left || c.Deactivated
+	case *tg.ChatForbidden:
+		return MarkChat(c.ID), 0, true
+	case *tg.Channel:
+		return MarkChannel(c.ID), 0, left(c)
+	case *tg.ChannelForbidden:
+		return MarkChannel(c.ID), 0, true
+	}
+	return 0, 0, false
+}
+
+// left reports whether the account is not in a channel or supergroup. Nobody
+// joins the direct messages of a channel, and a reduced (min) entry can't tell.
+func left(c *tg.Channel) bool { return c.Left && !c.Min && !c.Monoforum }
+
+// lookupLimit is how many chats of a kind Lookup asks for in one request.
+const lookupLimit = 100
+
+// lookupRequests is how many requests one Lookup makes at most for groups, and as
+// many for channels and supergroups. It takes more than one of each only if
+// Telegram refuses some of the chats. Origins makes as many at most.
+const lookupRequests = 10
+
+// Found is what Lookup found out about groups and channels.
+type Found struct {
+	Moved map[int64]int64  // see store.ChatList, like Gone and Kinds
+	Kinds map[int64]string // of those the account is in
+	Gone  []int64
+	// Unsure: Telegram doesn't know them, or not with the access hash that is
+	// saved here. That alone doesn't mean that the account is not in them.
+	Unsure []int64
+	// Unasked are those left when lookupRequests were used up.
+	Unasked []int64
+}
+
+// Lookup asks for the state of groups and channels that a chat list left out.
+func (g *Gateway) Lookup(ctx context.Context, chats []store.Chat) (Found, error) {
+	out := Found{Moved: map[int64]int64{}, Kinds: map[int64]string{}}
+	var groups, channels []store.Chat
+	for _, c := range chats {
+		if store.IsBasicGroup(c.ID) {
+			groups = append(groups, c)
+		} else if c.ID < 0 {
+			channels = append(channels, c)
+		}
+	}
+	for _, ask := range []struct {
+		chats []store.Chat
+		get   func(chats []store.Chat) (tg.MessagesChatsClass, error)
+	}{
+		{groups, func(chats []store.Chat) (tg.MessagesChatsClass, error) {
+			ids := make([]int64, len(chats))
+			for i, c := range chats {
+				ids[i] = -c.ID
+			}
+			return g.api.MessagesGetChats(ctx, ids)
+		}},
+		{channels, func(chats []store.Chat) (tg.MessagesChatsClass, error) {
+			ids := make([]tg.InputChannelClass, len(chats))
+			for i, c := range chats {
+				ids[i] = &tg.InputChannel{ChannelID: -c.ID - channelOffset, AccessHash: c.AccessHash}
+			}
+			return g.api.ChannelsGetChannels(ctx, ids)
+		}},
+	} {
+		budget := lookupRequests
+		for batch := range slices.Chunk(ask.chats, lookupLimit) {
+			if err := lookup(batch, ask.get, &budget, &out); err != nil {
+				return Found{}, err
+			}
+		}
+	}
+	g.forgetPeers(out.Gone)
+	return out, nil
+}
+
+// Origins asks which groups supergroups were before. It returns those that were
+// one, old id to new id, and the supergroups that it got no answer for.
+func (g *Gateway) Origins(ctx context.Context, chats []store.Chat) (moved map[int64]int64, open []int64, err error) {
+	moved = map[int64]int64{}
+	for i, c := range chats {
+		if i >= lookupRequests {
+			open = append(open, c.ID)
+			continue
+		}
+		res, err := g.api.ChannelsGetFullChannel(ctx, &tg.InputChannel{ChannelID: -c.ID - channelOffset, AccessHash: c.AccessHash})
+		if notInChat(err) {
+			open = append(open, c.ID)
+			continue
+		}
+		if err != nil {
+			return nil, nil, err
+		}
+		full, ok := res.FullChat.(*tg.ChannelFull)
+		if !ok {
+			open = append(open, c.ID)
+			continue
+		}
+		if from, ok := full.GetMigratedFromChatID(); ok && from != 0 {
+			moved[MarkChat(from)] = c.ID
+		}
+	}
+	return moved, open, nil
+}
+
+// lookup asks for chats, and finds those that make Telegram refuse the request.
+func lookup(chats []store.Chat, get func([]store.Chat) (tg.MessagesChatsClass, error), budget *int, out *Found) error {
+	if *budget == 0 {
+		for _, c := range chats {
+			out.Unasked = append(out.Unasked, c.ID)
+		}
+		return nil
+	}
+	*budget--
+	res, err := get(chats)
+	switch {
+	case err == nil:
+		answered := map[int64]bool{}
+		for _, c := range res.GetChats() {
+			id, to, gone := stateOf(c)
+			answered[id] = true
+			ch, _ := c.(*tg.Channel)
+			switch {
+			case to != 0:
+				out.Moved[id] = to
+			case gone:
+				out.Gone = append(out.Gone, id)
+			case ch != nil && !ch.Min:
+				out.Kinds[id] = channelKind(ch)
+			}
+		}
+		for _, c := range chats {
+			if !answered[c.ID] {
+				out.Unsure = append(out.Unsure, c.ID)
+			}
+		}
+		return nil
+	case !notInChat(err):
+		return err
+	case len(chats) == 1:
+		if tgerr.Is(err, "CHANNEL_PRIVATE") {
+			out.Gone = append(out.Gone, chats[0].ID)
+		} else {
+			out.Unsure = append(out.Unsure, chats[0].ID)
+		}
+		return nil
+	}
+	half := len(chats) / 2
+	if err := lookup(chats[:half], get, budget, out); err != nil {
+		return err
+	}
+	return lookup(chats[half:], get, budget, out)
+}
+
+// ErrNotInChat means that the account is not in the group or channel.
+var ErrNotInChat = errors.New("mtproto: not in this chat any more")
+
+// notInChat reports whether Telegram refused a request because of its chat.
+func notInChat(err error) bool {
+	return errors.Is(err, ErrNotInChat) || tgerr.Is(err, "CHANNEL_PRIVATE", "CHANNEL_INVALID", "CHAT_ID_INVALID", "PEER_ID_INVALID")
+}
+
 // History fetches messages newer than minID and not older than since, up to
-// max. It also returns the highest message id seen (for the sync cursor).
+// max, with a request per 100 of them. It also returns the highest message id
+// seen (for the sync cursor).
 func (g *Gateway) History(ctx context.Context, c store.Chat, minID int, since time.Time, max int) ([]store.Message, int, error) {
 	peer, err := InputPeer(c)
 	if err != nil {
@@ -201,7 +428,8 @@ func (g *Gateway) History(ctx context.Context, c store.Chat, minID int, since ti
 		top      int
 		offsetID int
 	)
-	for len(out) < max {
+	// Joins, pins and the like take places in an answer but are not stored.
+	for page := 0; len(out) < max && page*100 < max; page++ {
 		res, err := g.api.MessagesGetHistory(ctx, &tg.MessagesGetHistoryRequest{Peer: peer, OffsetID: offsetID, Limit: 100, MinID: minID})
 		if err != nil {
 			return nil, 0, err
@@ -209,6 +437,12 @@ func (g *Gateway) History(ctx context.Context, c store.Chat, minID int, since ti
 		modified, ok := res.AsModified()
 		if !ok {
 			return out, top, nil
+		}
+		// The history of a public group can still be read after leaving it.
+		for _, ch := range modified.GetChats() {
+			if id, _, gone := stateOf(ch); gone && id == c.ID {
+				return nil, 0, ErrNotInChat
+			}
 		}
 		msgs := modified.GetMessages()
 		e := newEntities(modified.GetUsers(), modified.GetChats())
@@ -337,10 +571,14 @@ func MessageFromUpdate(t tg.Entities, mc tg.MessageClass) (store.Message, bool) 
 }
 
 // ChatFromUpdate returns the chat a pushed message belongs to, if the update
-// carried its details.
+// carried its details. A reduced (min) entry doesn't say whether the account is
+// in the group, so the next chat list has to.
 func ChatFromUpdate(t tg.Entities, mc tg.MessageClass) (store.Chat, bool) {
 	m, ok := mc.(*tg.Message)
 	if !ok {
+		return store.Chat{}, false
+	}
+	if p, ok := m.PeerID.(*tg.PeerChannel); ok && t.Channels[p.ChannelID] != nil && t.Channels[p.ChannelID].Min {
 		return store.Chat{}, false
 	}
 	c, ok := entities{users: t.Users, chats: t.Chats, channels: t.Channels}.chat(m.PeerID)
@@ -348,6 +586,44 @@ func ChatFromUpdate(t tg.Entities, mc tg.MessageClass) (store.Chat, bool) {
 		c.LastMessageAt = time.Unix(int64(m.Date), 0).UTC()
 	}
 	return c, ok
+}
+
+// goneByUpdate reports whether an update shows that the account is not in the
+// group or channel p.
+func goneByUpdate(t tg.Entities, p tg.PeerClass) bool {
+	switch p := p.(type) {
+	case *tg.PeerChat:
+		if c := t.Chats[p.ChatID]; c != nil {
+			_, _, gone := stateOf(c)
+			return gone
+		}
+	case *tg.PeerChannel:
+		c := t.Channels[p.ChannelID]
+		return c != nil && left(c)
+	}
+	return false
+}
+
+// MovedByUpdate returns the groups that a pushed message shows to have become
+// supergroups, old id to new id.
+func MovedByUpdate(t tg.Entities, mc tg.MessageClass) map[int64]int64 {
+	l := store.ChatList{Moved: map[int64]int64{}}
+	for _, c := range t.Chats {
+		states([]tg.ChatClass{c}, &l)
+	}
+	if m, ok := mc.(*tg.MessageService); ok {
+		switch a := m.Action.(type) {
+		case *tg.MessageActionChatMigrateTo: // the last message of the old group
+			if p, ok := m.PeerID.(*tg.PeerChat); ok {
+				l.Moved[MarkChat(p.ChatID)] = MarkChannel(a.ChannelID)
+			}
+		case *tg.MessageActionChannelMigrateFrom: // the first one of the new group
+			if p, ok := m.PeerID.(*tg.PeerChannel); ok {
+				l.Moved[MarkChat(a.ChatID)] = MarkChannel(p.ChannelID)
+			}
+		}
+	}
+	return l.Moved
 }
 
 func peerID(p tg.PeerClass) int64 {
@@ -382,6 +658,22 @@ func accountName(u *tg.User) string {
 	return name
 }
 
+// channelKind sorts what Telegram calls a channel. The direct messages of a
+// channel (monoforum) are called a supergroup there, but are private: one person
+// writes to the channel, and its admins see everybody who does. So they are no
+// group here, and neither is anything that says of itself neither.
+func channelKind(c *tg.Channel) string {
+	switch {
+	case c.Monoforum:
+		return store.KindOther
+	case c.Megagroup || c.Gigagroup:
+		return store.KindGroup
+	case c.Broadcast:
+		return store.KindChannel
+	}
+	return store.KindOther
+}
+
 func (e entities) chat(p tg.PeerClass) (store.Chat, bool) {
 	switch pp := p.(type) {
 	case *tg.PeerUser:
@@ -389,7 +681,7 @@ func (e entities) chat(p tg.PeerClass) (store.Chat, bool) {
 		if !ok || u.Deleted {
 			return store.Chat{}, false
 		}
-		return store.Chat{ID: MarkUser(u.ID), Kind: store.KindUser, Title: userName(u), Username: u.Username, AccessHash: u.AccessHash}, true
+		return store.Chat{ID: MarkUser(u.ID), Kind: store.KindUser, Bot: u.Bot, Title: userName(u), Username: u.Username, AccessHash: u.AccessHash}, true
 	case *tg.PeerChat:
 		c, ok := e.chats[pp.ChatID]
 		if !ok || c.Deactivated || c.Left {
@@ -398,14 +690,10 @@ func (e entities) chat(p tg.PeerClass) (store.Chat, bool) {
 		return store.Chat{ID: MarkChat(c.ID), Kind: store.KindGroup, Title: c.Title}, true
 	case *tg.PeerChannel:
 		c, ok := e.channels[pp.ChannelID]
-		if !ok || c.Left {
+		if !ok || c.Left && !c.Monoforum {
 			return store.Chat{}, false
 		}
-		kind := store.KindChannel
-		if c.Megagroup || c.Gigagroup {
-			kind = store.KindGroup
-		}
-		return store.Chat{ID: MarkChannel(c.ID), Kind: kind, Title: c.Title, Username: c.Username, AccessHash: c.AccessHash}, true
+		return store.Chat{ID: MarkChannel(c.ID), Kind: channelKind(c), Title: c.Title, Username: c.Username, AccessHash: c.AccessHash}, true
 	}
 	return store.Chat{}, false
 }

@@ -92,10 +92,11 @@ func TestDialogsLeaveOutServiceNotifications(t *testing.T) {
 		return respond(res, out)
 	}}
 	gw := NewGateway(tg.NewClient(Chain(net, Guard())))
-	chats, err := gw.Dialogs(context.Background(), 300)
+	list, err := gw.Dialogs(context.Background(), 300)
 	if err != nil {
 		t.Fatal(err)
 	}
+	chats := list.Chats
 	if len(chats) != 100 || pages != 2 {
 		t.Errorf("%d chats from %d pages", len(chats), pages)
 	}
@@ -106,7 +107,7 @@ func TestDialogsLeaveOutServiceNotifications(t *testing.T) {
 	}
 	folders := gw.FolderMembers(&tg.MessagesDialogFilters{Filters: []tg.DialogFilterClass{
 		&tg.DialogFilter{ID: 2, NonContacts: true, IncludePeers: []tg.InputPeerClass{&tg.InputPeerUser{UserID: 777000}}},
-	}})
+	}}, nil)
 	if len(folders) != 1 || len(folders[0].ChatIDs) != 100 {
 		t.Fatalf("folders = %+v", folders)
 	}

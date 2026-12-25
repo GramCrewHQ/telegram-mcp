@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/GramCrewHQ/telegram-mcp/core/mcp"
+	"github.com/GramCrewHQ/telegram-mcp/core/store"
 )
 
 // Client talks to the owner of a data dir.
@@ -131,6 +132,20 @@ func (c *Client) Chats(ctx context.Context, account string) (out Chats, err erro
 // SetSelected connects exactly these chats.
 func (c *Client) SetSelected(ctx context.Context, account string, ids []int64) error {
 	return c.call(ctx, http.MethodPut, chatsPath(account), selection{append([]int64{}, ids...)}, nil)
+}
+
+// ErrNoRules means that the owner is too old to change sync rules.
+var ErrNoRules = errors.New("the running GramCrew is an older version that can't change rules from here. Update it, or quit it and try again")
+
+// ChangeRules switches single sync rules of one account.
+func (c *Client) ChangeRules(ctx context.Context, account string, change store.RuleChange) (out store.SyncRules, err error) {
+	ctx, cancel := context.WithTimeout(ctx, callTimeout)
+	defer cancel()
+	code, err := c.do(ctx, http.MethodPatch, "/v1/rules?"+url.Values{"account": {account}}.Encode(), change, &out)
+	if code == http.StatusNotFound || code == http.StatusMethodNotAllowed {
+		err = ErrNoRules
+	}
+	return out, err
 }
 
 func chatsPath(account string) string {

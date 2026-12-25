@@ -89,7 +89,7 @@ func TestRulePriorityExcludeOverRuleOverManual(t *testing.T) {
 		alice: SourceExcluded, // exclude beats the rule (and the include)
 		bob:   SourceExcluded,
 		team:  SourceAuto,   // folder rule
-		news:  SourceNone,   // folders never pull in channels
+		news:  SourceAuto,   // folders bring their channels
 		ops:   SourceManual, // not matched, included by hand
 	}
 	for id, w := range want {
@@ -97,7 +97,10 @@ func TestRulePriorityExcludeOverRuleOverManual(t *testing.T) {
 			t.Fatalf("chat %d: want %q, got %q (all %v)", id, w, got[id], got)
 		}
 	}
-	// A channel can still be included by hand.
+	// Without a rule for it, a channel can still be included by hand.
+	if _, err := s.SetAutoRules(ctx, SyncRules{}); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := s.SetChatsSync(ctx, []int64{news}, true); err != nil {
 		t.Fatal(err)
 	}
@@ -168,7 +171,7 @@ func TestUpdateRulesKeepsManualLists(t *testing.T) {
 	seedRules(t, s)
 	ctx := context.Background()
 	_, _ = s.SetSyncRules(ctx, SyncRules{AutoAllDMs: true, ManualExcludeIDs: []int64{bob}, ManualIncludeIDs: []int64{team}})
-	r, err := s.SetAutoRules(ctx, false, true, []int{3, 3})
+	r, err := s.SetAutoRules(ctx, SyncRules{AutoAllGroups: true, AutoFolderIDs: []int{3, 3}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -176,7 +179,7 @@ func TestUpdateRulesKeepsManualLists(t *testing.T) {
 		!slices.Equal(r.ManualExcludeIDs, []int64{bob}) || !slices.Equal(r.ManualIncludeIDs, []int64{team}) {
 		t.Fatalf("%+v", r)
 	}
-	if _, err := s.SetAutoRules(ctx, false, false, []int{0}); err == nil {
+	if _, err := s.SetAutoRules(ctx, SyncRules{AutoFolderIDs: []int{0}}); err == nil {
 		t.Fatal("folder id 0 must be rejected")
 	}
 }

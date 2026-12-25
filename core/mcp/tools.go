@@ -146,6 +146,8 @@ type chatOut struct {
 	Type        string          `json:"type"`
 	Username    string          `json:"username,omitempty"`
 	UnreadCount int             `json:"unread_count"`
+	LiveOnly    bool            `json:"live_only,omitempty"` // see coverageNote
+	MovedTo     int64           `json:"moved_to,omitempty"`  // see store.Chat
 
 	Warning         *chatWarning `json:"warning,omitempty"` // only when the title is flagged
 	SecretsRedacted int          `json:"secrets_redacted,omitempty"`
@@ -199,7 +201,7 @@ func (t tools) listConnectedChats(ctx context.Context, args json.RawMessage) (st
 	for i, acct := range list {
 		for _, c := range all[i] {
 			title := filters.Apply(c.Title)
-			out = append(out, chatOut{AccountRef: acct.ref(), ChatID: c.ID, Title: safety.JSONText(title.Text), Type: c.Kind, Username: c.Username, UnreadCount: c.UnreadCount, Warning: titleWarning(title), SecretsRedacted: title.Secrets})
+			out = append(out, chatOut{AccountRef: acct.ref(), ChatID: c.ID, Title: safety.JSONText(title.Text), Type: c.Kind, Username: c.Username, UnreadCount: c.UnreadCount, LiveOnly: c.Partial(), MovedTo: c.MovedTo, Warning: titleWarning(title), SecretsRedacted: title.Secrets})
 		}
 	}
 	b, err := json.Marshal(out)
@@ -210,6 +212,22 @@ func (t tools) listConnectedChats(ctx context.Context, args json.RawMessage) (st
 // reads. It holds no secrets, and nothing else needs hiding there.
 func (t tools) loggedTitle(c store.Chat) string {
 	return safety.Filters{Secrets: t.d.Filters().Secrets}.Apply(c.Title).Text
+}
+
+// coverageNote says what may be missing in a chat, in words that also explain an
+// empty answer. "" if nothing is.
+func coverageNote(c store.Chat, v store.Coverage) string {
+	if c.MovedTo != 0 {
+		return fmt.Sprintf("This group became the supergroup %d. Newer messages are there.", c.MovedTo)
+	}
+	if !v.Partial {
+		return ""
+	}
+	oldest := "None is here yet."
+	if !v.Since.IsZero() {
+		oldest = "The oldest one here is from " + v.Since.UTC().Format("2006-01-02 15:04") + " UTC."
+	}
+	return "This chat may be incomplete: GramCrew keeps the history up to date only for the most recently active chats. Messages from before it was connected, or from while GramCrew was not running, can be missing. " + oldest + " The rest is in Telegram: say so instead of guessing."
 }
 
 func (t tools) getChatThread(ctx context.Context, args json.RawMessage) (string, error) {
@@ -245,11 +263,19 @@ func (t tools) getChatThread(ctx context.Context, args json.RawMessage) (string,
 	if err != nil {
 		return "", err
 	}
+	coverage, err := acct.Store.Coverage(ctx, c.ID)
+	if err != nil {
+		return "", err
+	}
+	note := coverageNote(c, coverage)
 	if isCompact(ctx) && !a.All {
-		return compactThread(t.d.Filters(), excerpt{acct, c, msgs}, hours), nil
+		return compactThread(t.d.Filters(), excerpt{acct, c, msgs}, hours, note), nil
+	}
+	if note != "" {
+		note = " " + note
 	}
 	slices.Reverse(msgs) // read like a conversation
-	return formatMessages(t.d.Filters(), acct.attributes()+" "+fmt.Sprintf("%d message(s) from the last %dh, oldest first.", len(msgs), hours), msgs), nil
+	return formatMessages(t.d.Filters(), acct.attributes()+" "+fmt.Sprintf("%d message(s) from the last %dh, oldest first.", len(msgs), hours)+note, msgs), nil
 }
 
 // withHeldBack asks for the full form, which has the messages that compact text
@@ -305,15 +331,62 @@ func (t tools) searchMessages(ctx context.Context, args json.RawMessage) (string
 	hits := slices.Concat(parts...)
 	slices.SortStableFunc(hits, func(a, b hit) int { return b.msg.Date.Compare(a.msg.Date) })
 	hits = hits[:min(limit, len(hits))]
+	note, err := searchNote(ctx, list, a.ChatID)
+	if err != nil {
+		return "", err
+	}
 	if isCompact(ctx) {
-		return compactMatches(filters, hits), nil
+		return compactMatches(filters, hits, note), nil
+	}
+	if note != "" {
+		note = " " + note
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "%d match(es), newest first.\n%s\n", len(hits), UntrustedNotice)
+	fmt.Fprintf(&b, "%d match(es), newest first.%s\n%s\n", len(hits), note, UntrustedNotice)
 	for _, h := range hits {
 		writeMessage(&b, filters, h.msg, " "+h.account.attributes())
 	}
 	return b.String(), nil
+}
+
+// searchNote says how many of the chats that were searched may be incomplete.
+func searchNote(ctx context.Context, list []Account, chatID int64) (string, error) {
+	n, note := 0, "" // of the chat, if it is one
+	for _, a := range list {
+		if chatID != 0 {
+			c, err := a.Store.SelectedChat(ctx, chatID)
+			if errors.Is(err, store.ErrNotFound) {
+				continue
+			}
+			if err != nil {
+				return "", err
+			}
+			v, err := a.Store.Coverage(ctx, chatID)
+			if err != nil {
+				return "", err
+			}
+			if one := coverageNote(c, v); one != "" {
+				n, note = n+1, one
+			}
+			continue
+		}
+		chats, err := a.Store.SelectedChats(ctx)
+		if err != nil {
+			return "", err
+		}
+		for _, c := range chats {
+			if c.Partial() {
+				n++
+			}
+		}
+	}
+	if n == 0 {
+		return "", nil
+	}
+	if n == 1 && note != "" {
+		return note, nil
+	}
+	return "The search may be incomplete: messages can be missing in " + plural(n, "connected chat") + ", because GramCrew keeps the history up to date only for the most recently active ones.", nil
 }
 
 // DraftResult is returned by draft_reply.
@@ -352,6 +425,9 @@ func (t tools) draftReply(ctx context.Context, args json.RawMessage) (string, er
 	c, err := acct.Store.SelectedChat(ctx, a.ChatID)
 	if err != nil {
 		return "", err
+	}
+	if c.MovedTo != 0 {
+		return "", fmt.Errorf("this group became the supergroup %d. Save the draft there", c.MovedTo)
 	}
 	dr, err := acct.Drafter()
 	if err != nil {
@@ -535,6 +611,12 @@ func dailyBrief(f safety.Filters, chats []excerpt, now time.Time, hours int) str
 		c := e.chat
 		title := f.Apply(c.Title)
 		found, checks := safetyAttrs(title)
+		if c.Partial() {
+			checks += ` live_only="true"`
+		}
+		if c.MovedTo != 0 {
+			checks += fmt.Sprintf(` moved_to="%d"`, c.MovedTo)
+		}
 		fmt.Fprintf(&b, "\n<chat chat_id=\"%d\" title=\"%s\" type=\"%s\" unread=\"%d\" shown=\"%d\"%s>\n", c.ID, title.Escape(found), c.Kind, c.UnreadCount, len(e.msgs), checks)
 		for _, m := range slices.Backward(e.msgs) { // chronological inside a chat
 			writeMessage(&b, f, m, "")

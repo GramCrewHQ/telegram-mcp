@@ -119,9 +119,11 @@ type Runner struct {
 	st        Status
 	gw        *Gateway
 	syncer    *Syncer
+	last      *Syncer // of the latest connection, also when it ended
 	folders   []Folder
 	filters   *tg.MessagesDialogFilters // raw, so members follow the chat list
 	foldersAt time.Time
+	foldersMu sync.Mutex // held while the members are saved
 	fileDC    func(ctx context.Context, dc int) (tg.Invoker, error)
 
 	qrTimeout   time.Duration
@@ -267,7 +269,15 @@ const FoldersMaxAge = time.Minute
 // are worked out again on every call, so folders loaded before the chat list
 // fill in once it arrives. Only the chat list screen asks, so syncing never
 // pays for it. A failed request is retried on the next call. Never nil.
-func (r *Runner) LoadFolders(ctx context.Context) ([]Folder, error) {
+//
+// A group may have become a supergroup since the last sync round, and then a
+// folder names one or the other. So this call doesn't change which basic groups a
+// folder with a sync rule has. The next round does, after it looked for upgrades.
+func (r *Runner) LoadFolders(ctx context.Context) ([]Folder, error) { return r.loadFolders(ctx, nil) }
+
+// loadFolders is LoadFolders. round is the Syncer that has just read the chat
+// list, or nil.
+func (r *Runner) loadFolders(ctx context.Context, round *Syncer) ([]Folder, error) {
 	r.mu.Lock()
 	gw, filters := r.gw, r.filters
 	fresh := filters != nil && time.Since(r.foldersAt) < FoldersMaxAge
@@ -284,7 +294,16 @@ func (r *Runner) LoadFolders(ctx context.Context) ([]Folder, error) {
 		}
 		filters = res
 	}
-	folders := gw.FolderMembers(filters)
+	r.foldersMu.Lock() // members build on those before
+	defer r.foldersMu.Unlock()
+	var moved map[int64]int64
+	if r.opts.Store != nil {
+		var err error
+		if moved, err = r.opts.Store.Moved(ctx); err != nil {
+			return cached, err
+		}
+	}
+	folders := gw.FolderMembers(filters, moved)
 	r.mu.Lock()
 	stale := r.gw != gw // the connection (maybe the account) changed meanwhile
 	r.mu.Unlock()
@@ -295,9 +314,24 @@ func (r *Runner) LoadFolders(ctx context.Context) ([]Folder, error) {
 		// Recorded for the folder sync rules. Before the chat list is read
 		// the members are unknown, and an empty list would drop every chat
 		// a folder rule covers.
+		rules, err := r.opts.Store.SyncRules(ctx)
+		if err != nil {
+			return cached, err
+		}
 		members := map[int][]int64{}
 		for _, f := range folders {
-			members[f.ID] = f.ChatIDs
+			before, err := r.opts.Store.FolderChatIDs(ctx, f.ID)
+			if err != nil {
+				return cached, err
+			}
+			switch {
+			case round != nil:
+				members[f.ID] = round.settle(f.ChatIDs, before)
+			case slices.Contains(rules.AutoFolderIDs, f.ID):
+				members[f.ID] = keep(f.ChatIDs, before, false, store.IsBasicGroup)
+			default: // nothing reads by it
+				members[f.ID] = f.ChatIDs
+			}
 		}
 		if err := r.opts.Store.SetFolderMembers(ctx, members); err != nil {
 			r.opts.Log("telegram: folder members not saved [%s]", logError(err))
@@ -506,6 +540,10 @@ func (r *Runner) Run(ctx context.Context) error {
 		return r.handleMessage(ctx, e, u.Message)
 	})
 
+	dispatcher.OnChannel(func(ctx context.Context, e tg.Entities, u *tg.UpdateChannel) error {
+		return r.channelChanged(ctx, e, u.ChannelID)
+	})
+
 	// A gotd Client runs once (a second Run returns ErrAlreadyStarted), so
 	// every reconnect gets a new one over the same session storage.
 	newClient := func() *telegram.Client {
@@ -569,8 +607,22 @@ func (r *Runner) handleMessage(ctx context.Context, e tg.Entities, mc tg.Message
 	r.mu.Lock()
 	ready := r.gw != nil || (r.opts.Bind == nil && r.opts.AccountID == 0)
 	r.mu.Unlock()
-	if !ready || r.paused() {
-		return nil // paused: nothing new is indexed (Resume catches up)
+	if !ready {
+		return nil
+	}
+	// Also while paused: a rule must not open the new id of a group the user
+	// excluded, and the messages of the new group may come first afterwards.
+	if moved := MovedByUpdate(e, mc); len(moved) > 0 {
+		if err := r.opts.Store.MoveGroups(ctx, moved); err != nil {
+			return err
+		}
+		r.RequestSync()
+	}
+	if m, ok := mc.(interface{ GetPeerID() tg.PeerClass }); ok && goneByUpdate(e, m.GetPeerID()) {
+		return r.forget(ctx, peerID(m.GetPeerID()))
+	}
+	if r.paused() {
+		return nil // nothing new is indexed (Resume catches up)
 	}
 	m, ok := MessageFromUpdate(e, mc)
 	if !ok {
@@ -589,6 +641,33 @@ func (r *Runner) handleMessage(ctx context.Context, e tg.Entities, mc tg.Message
 	}
 	_, err := r.opts.Store.InsertMessages(ctx, []store.Message{m})
 	return err
+}
+
+// channelChanged removes a channel or supergroup that the account left, and has
+// it looked up at once if the update doesn't say. Telegram also sends one for a
+// new title.
+func (r *Runner) channelChanged(ctx context.Context, e tg.Entities, id int64) error {
+	s, err := r.Syncer()
+	if err != nil {
+		return nil // no account yet: the first round reads the chat list
+	}
+	if c := e.Channels[id]; c != nil && !c.Min {
+		if left(c) {
+			return r.forget(ctx, MarkChannel(id))
+		}
+		return nil
+	}
+	s.Recheck(MarkChannel(id))
+	r.RequestSync()
+	return nil
+}
+
+// forget removes a chat that the account is not in, also while sync is paused.
+func (r *Runner) forget(ctx context.Context, id int64) error {
+	if s, err := r.Syncer(); err == nil {
+		return s.Forget(ctx, id)
+	}
+	return r.opts.Store.RemoveChats(ctx, []int64{id})
 }
 
 // signedOut reports whether Telegram ended this session (for example from
@@ -678,8 +757,16 @@ func (r *Runner) Session(ctx context.Context, api *tg.Client, migrate func(ctx c
 		r.update(func(s *Status) { s.SyncDone, s.SyncTotal = done, total })
 	}
 	r.mu.Lock()
+	if r.last != nil { // after a reconnect, the long chat list isn't read again
+		if old, ok := r.last.API.(*Gateway); ok && old.SelfID() == gw.SelfID() {
+			gw.inherit(old)
+			r.last.mu.Lock()
+			syncer.longDue = r.last.longDue
+			r.last.mu.Unlock()
+		}
+	}
 	gw.fileDC = r.fileDC
-	r.gw, r.syncer = gw, syncer
+	r.gw, r.syncer, r.last = gw, syncer, syncer
 	r.st = Status{Phase: PhaseReady, Account: accountName(st.User), Username: st.User.Username, LastSync: lastSync, SyncPaused: r.st.SyncPaused}
 	r.mu.Unlock()
 	r.refuse(r.phoneReq, errLoginBusy) // queued while connecting
@@ -1065,7 +1152,7 @@ func (r *Runner) syncRound(ctx context.Context, syncer *Syncer, woke bool) error
 		_, err = syncer.RefreshDialogs(ctx)
 	}
 	if err == nil && folders {
-		_, err = r.LoadFolders(ctx)
+		_, err = r.loadFolders(ctx, syncer)
 	}
 	if err == nil {
 		_, err = syncer.CatchUp(ctx)

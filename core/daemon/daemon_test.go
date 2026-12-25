@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -45,6 +46,13 @@ func (b *fakeBackend) SetSelected(_ context.Context, _ string, ids []int64) erro
 	defer b.mu.Unlock()
 	b.selected = ids
 	return nil
+}
+
+func (*fakeBackend) ChangeRules(_ context.Context, account string, c store.RuleChange) (store.SyncRules, error) {
+	if account == "Ghost" {
+		return store.SyncRules{}, errors.New("unknown account")
+	}
+	return store.SyncRules{AutoAllBots: *c.Bots, AutoAllChannels: *c.Channels, AutoFolderIDs: slices.Concat(c.FolderChannels, slices.Collect(maps.Keys(c.Folders)))}, nil
 }
 
 func (*fakeBackend) Filters() safety.Filters { return safety.Filters{Secrets: true} }
@@ -154,6 +162,39 @@ func TestARunningDaemonIsReused(t *testing.T) {
 	}
 	if _, err := Claim(ctx, dir); !errors.Is(err, ErrRunning) {
 		t.Fatalf("%v", err)
+	}
+}
+
+func TestRulesOverTheAPI(t *testing.T) {
+	ctx, yes, no := t.Context(), true, false
+	change := store.RuleChange{Bots: &yes, Channels: &no, FolderChannels: []int{3}, Folders: map[int]bool{4: true}}
+	dir := t.TempDir()
+	start(t, dir, Options{Backend: &fakeBackend{}})
+	c, err := Discover(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := c.ChangeRules(ctx, "", change); err != nil || !got.AutoAllBots || got.AutoAllChannels || got.AutoAllDMs || !slices.Equal(got.AutoFolderIDs, []int{3, 4}) {
+		t.Fatalf("%+v %v", got, err)
+	}
+	if _, err := c.ChangeRules(ctx, "Ghost", change); err == nil || !strings.Contains(err.Error(), "unknown account") {
+		t.Fatalf("the reason must reach the caller: %v", err)
+	}
+	// A field this version doesn't know must not look like it was saved.
+	for _, body := range []any{map[string]bool{"everything": true}, struct{}{}, nil} {
+		if code, err := c.do(ctx, http.MethodPatch, "/v1/rules", body, nil); code != http.StatusBadRequest || err == nil {
+			t.Fatal(body, code, err)
+		}
+	}
+
+	// An instance from before this call says so.
+	old := t.TempDir()
+	start(t, old, Options{Backend: struct{ Backend }{&fakeBackend{}}})
+	if c, err = Discover(ctx, old); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.ChangeRules(ctx, "", change); !errors.Is(err, ErrNoRules) {
+		t.Fatal(err)
 	}
 }
 

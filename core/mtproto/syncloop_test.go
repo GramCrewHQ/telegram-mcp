@@ -13,8 +13,8 @@ import (
 // failingAPI fails the chat list, like a dropped connection mid-round.
 type failingAPI struct{ fakeAPI }
 
-func (f *failingAPI) Dialogs(ctx context.Context, max int) ([]store.Chat, error) {
-	return nil, errors.New("connection reset")
+func (f *failingAPI) Dialogs(ctx context.Context, max int) (store.ChatList, error) {
+	return store.ChatList{}, errors.New("connection reset")
 }
 
 func TestPauseStopsTheRoundBetweenChats(t *testing.T) {

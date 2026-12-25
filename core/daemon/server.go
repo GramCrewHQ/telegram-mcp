@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"encoding/json"
+	"io"
 	"net/http"
 	"sync"
 	"time"
@@ -33,6 +34,11 @@ type FilterReporter interface{ Filters() safety.Filters }
 // text right now.
 type TokenSaverReporter interface{ TokenSaver() bool }
 
+// RuleChanger is a Backend that can switch single sync rules.
+type RuleChanger interface {
+	ChangeRules(ctx context.Context, account string, c store.RuleChange) (store.SyncRules, error)
+}
+
 // Status describes the running owner.
 type Status struct {
 	Version     string               `json:"version"`
@@ -51,6 +57,8 @@ type Chats struct {
 	Account mcp.Identity    `json:"account"`
 	Rules   store.SyncRules `json:"rules"`
 	Chats   []store.Chat    `json:"chats"`
+	// NotListed is how many more chats Telegram has.
+	NotListed int `json:"not_listed,omitempty"`
 }
 
 type health struct {
@@ -108,6 +116,19 @@ func handler(info Info, o Options) http.Handler {
 		}
 		answer(w, in, o.Backend.SetSelected(r.Context(), r.URL.Query().Get("account"), in.Selected))
 	})
+	if b, ok := o.Backend.(RuleChanger); ok {
+		mux.HandleFunc("PATCH /v1/rules", func(w http.ResponseWriter, r *http.Request) {
+			var in store.RuleChange
+			dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody))
+			dec.DisallowUnknownFields()
+			if err := dec.Decode(&in); err != nil || dec.Decode(&struct{}{}) != io.EOF || in.Empty() {
+				reply(w, http.StatusBadRequest, failure{`expected some of {"dms":true,"bots":true,"groups":true,"channels":true,"folders":{"folder id":true},"folder_channels":[folder ids]}`})
+				return
+			}
+			rules, err := b.ChangeRules(r.Context(), r.URL.Query().Get("account"), in)
+			answer(w, rules, err)
+		})
+	}
 	mux.HandleFunc("GET /v1/activity", func(w http.ResponseWriter, _ *http.Request) {
 		reply(w, http.StatusOK, o.Backend.Activity())
 	})

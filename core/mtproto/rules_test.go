@@ -19,7 +19,7 @@ type manyAPI struct {
 	groups int
 }
 
-func (m *manyAPI) Dialogs(ctx context.Context, max int) ([]store.Chat, error) {
+func (m *manyAPI) Dialogs(ctx context.Context, max int) (store.ChatList, error) {
 	var out []store.Chat
 	for i := 1; i <= m.n; i++ {
 		out = append(out, store.Chat{ID: int64(i), Kind: store.KindUser, Title: fmt.Sprint("dm", i), LastMessageAt: m.now.Add(-time.Duration(i) * time.Minute)})
@@ -27,7 +27,7 @@ func (m *manyAPI) Dialogs(ctx context.Context, max int) ([]store.Chat, error) {
 	for i := 1; i <= m.groups; i++ {
 		out = append(out, store.Chat{ID: -int64(i), Kind: store.KindGroup, Title: fmt.Sprint("g", i), LastMessageAt: m.now.Add(-time.Duration(i) * time.Hour)})
 	}
-	return out, nil
+	return store.ChatList{Chats: out}, nil
 }
 
 func (m *manyAPI) History(ctx context.Context, c store.Chat, minID int, since time.Time, max int) ([]store.Message, int, error) {
@@ -139,7 +139,7 @@ func TestLiveMessageFromNewChatFollowsTheRules(t *testing.T) {
 }
 
 // With a folder rule, loading the folders records their members and the
-// folder's chats (never its channels) are synced.
+// folder's chats (its channels too) are synced.
 func TestFolderRuleUsesLoadedMembers(t *testing.T) {
 	st := newStore(t)
 	ctx := context.Background()
@@ -162,22 +162,32 @@ func TestFolderRuleUsesLoadedMembers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.UpsertChats(ctx, chats); err != nil {
+	if err := st.SaveChatList(ctx, chats); err != nil {
 		t.Fatal(err)
 	}
 	if ids, _ := st.FolderChatIDs(ctx, 4); len(ids) != 0 {
 		t.Fatalf("recorded before the chat list: %v", ids)
 	}
+	sources := func() map[int64]string {
+		got := map[int64]string{}
+		list, _ := st.ListChats(ctx)
+		for _, c := range list {
+			got[c.ID] = c.SyncSource
+		}
+		return got
+	}
+	// Folder 4: the bot (user 3) and the pinned group 6. Folder 5: channel 5 only.
 	if _, err := r.LoadFolders(ctx); err != nil {
 		t.Fatal(err)
 	}
-	got := map[int64]string{}
-	list, _ := st.ListChats(ctx)
-	for _, c := range list {
-		got[c.ID] = c.SyncSource
+	if got := sources(); got[3] != store.SourceAuto || got[MarkChannel(5)] != store.SourceAuto || got[1] != store.SourceNone {
+		t.Fatalf("%v", got)
 	}
-	// Folder 4: the bot (user 3) and the pinned group 6. Folder 5: channel 5 only.
-	if got[3] != store.SourceAuto || got[MarkChat(6)] != store.SourceAuto || got[MarkChannel(5)] != store.SourceNone || got[1] != store.SourceNone {
+	// The basic group follows in the sync round, which looks for upgrades first.
+	if _, err := r.loadFolders(ctx, NewSyncer(gw, st)); err != nil {
+		t.Fatal(err)
+	}
+	if got := sources(); got[3] != store.SourceAuto || got[MarkChat(6)] != store.SourceAuto || got[MarkChannel(5)] != store.SourceAuto || got[1] != store.SourceNone {
 		t.Fatalf("%v", got)
 	}
 }
@@ -195,7 +205,7 @@ func TestPeriodicRoundRefreshesFolderMembers(t *testing.T) {
 	r.gw = gw
 	r.mu.Unlock()
 	chats, _ := gw.Dialogs(ctx, 100)
-	_ = st.UpsertChats(ctx, chats)
+	_ = st.SaveChatList(ctx, chats)
 	_, _ = st.SetSyncRules(ctx, store.SyncRules{AutoFolderIDs: []int{4}})
 	sy := &Syncer{API: &fakeAPI{}, Store: st, Now: func() time.Time { return now }, MaxDialogs: 10, MaxPerChat: 10}
 	if err := r.syncRound(ctx, sy, false); err != nil {
@@ -212,7 +222,7 @@ type countingAPI struct {
 	dialogs int
 }
 
-func (c *countingAPI) Dialogs(ctx context.Context, max int) ([]store.Chat, error) {
+func (c *countingAPI) Dialogs(ctx context.Context, max int) (store.ChatList, error) {
 	c.dialogs++
 	return c.fakeAPI.Dialogs(ctx, max)
 }

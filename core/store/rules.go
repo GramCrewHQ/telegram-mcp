@@ -11,19 +11,47 @@ import (
 
 // SyncRules decide which chats GramCrew may read. A chat matched by a rule
 // is synced unless the user excluded it; any other chat only if the user
-// included it by hand. The exclusion always wins.
+// included it by hand. The exclusion always wins. No rule matches a chat of
+// KindOther, and nothing opens Telegram's service notifications.
 type SyncRules struct {
-	// AutoAllDMs syncs every private chat (kind user).
+	// AutoAllDMs syncs every private chat with a person, Saved Messages too.
 	AutoAllDMs bool `json:"auto_all_dms"`
-	// AutoAllGroups syncs every group and supergroup (never channels).
+	// AutoAllBots syncs every private chat with a bot.
+	AutoAllBots bool `json:"auto_all_bots"`
+	// AutoAllGroups syncs every group and supergroup.
 	AutoAllGroups bool `json:"auto_all_groups"`
+	// AutoAllChannels syncs every broadcast channel.
+	AutoAllChannels bool `json:"auto_all_channels"`
 	// AutoFolderIDs syncs the chats of these Telegram folders (dialog filter
-	// ids), channels excepted.
+	// ids), channels and bots included.
 	AutoFolderIDs []int `json:"auto_folder_ids"`
+	// FoldersWithoutChannels are those of AutoFolderIDs that the user chose
+	// when a folder did not bring its channels yet. ChangeRules adds them.
+	FoldersWithoutChannels []int `json:"folders_without_channels"`
 	// ManualIncludeIDs are chats no rule covers that the user switched on.
 	ManualIncludeIDs []int64 `json:"manual_include_ids"`
 	// ManualExcludeIDs are chats a rule covers that the user switched off.
 	ManualExcludeIDs []int64 `json:"manual_exclude_ids"`
+}
+
+// UnmarshalJSON also reads rules written before AutoAllBots existed. All DMs
+// covered the bots then, and folders left channels out.
+func (r *SyncRules) UnmarshalJSON(b []byte) error {
+	type Plain SyncRules
+	v := struct {
+		Plain
+		Bots *bool `json:"auto_all_bots"`
+	}{}
+	if err := json.Unmarshal(b, &v); err != nil {
+		return err
+	}
+	*r = SyncRules(v.Plain)
+	if v.Bots != nil {
+		r.AutoAllBots = *v.Bots
+	} else {
+		r.AutoAllBots, r.FoldersWithoutChannels = r.AutoAllDMs, slices.Clone(r.AutoFolderIDs)
+	}
+	return nil
 }
 
 // Why a chat is (or is not) synced, for the chat list.
@@ -39,13 +67,18 @@ const (
 // live, so switching on "All DMs" never fires hundreds of history requests.
 const MaxAutoBackfill = 30
 
+// MaxChannelBackfill is the same for channels. They have places of their own:
+// they post so much that they would take all of those of groups and people.
+const MaxChannelBackfill = 10
+
 // RulesActive reports whether any automatic rule is on.
 func (r SyncRules) RulesActive() bool {
-	return r.AutoAllDMs || r.AutoAllGroups || len(r.AutoFolderIDs) > 0
+	return r.AutoAllDMs || r.AutoAllBots || r.AutoAllGroups || r.AutoAllChannels || len(r.AutoFolderIDs) > 0
 }
 
 func (r SyncRules) normalized() SyncRules {
 	r.AutoFolderIDs = sortedUnique(r.AutoFolderIDs)
+	r.FoldersWithoutChannels = slices.DeleteFunc(sortedUnique(r.FoldersWithoutChannels), func(f int) bool { return !slices.Contains(r.AutoFolderIDs, f) })
 	r.ManualIncludeIDs = without(sortedUnique(r.ManualIncludeIDs), TelegramServiceNotificationsUserID)
 	r.ManualExcludeIDs = without(sortedUnique(r.ManualExcludeIDs), TelegramServiceNotificationsUserID)
 	return r
@@ -57,18 +90,41 @@ func sortedUnique[T int | int64](in []T) []T {
 	return slices.Compact(out)
 }
 
+// facts are what the rules go by, as Telegram says it.
+type facts struct {
+	id   int64
+	kind string
+	bot  sql.NullBool // of a private chat; not valid: nobody knows yet
+	// folders the chat belongs to.
+	folders map[int]bool
+	held    bool // see Chat.Held
+}
+
 // matched is the one place that decides whether a rule covers a chat.
-func (r SyncRules) matched(kind string, folders map[int]bool) bool {
-	switch {
-	case r.AutoAllDMs && kind == KindUser:
-		return true
-	case r.AutoAllGroups && kind == KindGroup:
-		return true
-	case kind == KindChannel:
+func (r SyncRules) matched(c facts) bool {
+	if c.id == TelegramServiceNotificationsUserID {
+		return false
+	}
+	switch c.kind {
+	case KindUser:
+		// Without knowing which of the two it is, it takes both rules.
+		maybePerson, maybeBot := !c.bot.Valid || !c.bot.Bool, !c.bot.Valid || c.bot.Bool
+		if (r.AutoAllDMs || !maybePerson) && (r.AutoAllBots || !maybeBot) {
+			return true
+		}
+	case KindGroup:
+		if r.AutoAllGroups {
+			return true
+		}
+	case KindChannel:
+		if r.AutoAllChannels {
+			return true
+		}
+	default:
 		return false
 	}
 	for _, f := range r.AutoFolderIDs {
-		if folders[f] {
+		if c.folders[f] && (c.kind != KindChannel || !slices.Contains(r.FoldersWithoutChannels, f)) {
 			return true
 		}
 	}
@@ -76,17 +132,17 @@ func (r SyncRules) matched(kind string, folders map[int]bool) bool {
 }
 
 // source applies the rules to one chat.
-func (r SyncRules) source(id int64, kind string, folders map[int]bool) string {
-	if id == TelegramServiceNotificationsUserID {
+func (r SyncRules) source(c facts) string {
+	if c.id == TelegramServiceNotificationsUserID {
 		return SourceNone
 	}
-	if r.matched(kind, folders) {
-		if slices.Contains(r.ManualExcludeIDs, id) {
+	if r.matched(c) {
+		if c.held || slices.Contains(r.ManualExcludeIDs, c.id) {
 			return SourceExcluded
 		}
 		return SourceAuto
 	}
-	if slices.Contains(r.ManualIncludeIDs, id) {
+	if slices.Contains(r.ManualIncludeIDs, c.id) {
 		return SourceManual
 	}
 	return SourceNone
@@ -112,6 +168,15 @@ func loadRules(ctx context.Context, q querier) (SyncRules, error) {
 	if err != nil {
 		return SyncRules{}, err
 	}
+	var saved struct {
+		Now *SyncRules `json:"now"` // see saveRules
+	}
+	if err := json.Unmarshal([]byte(raw), &saved); err != nil {
+		return SyncRules{}, fmt.Errorf("store: corrupt sync rules: %w", err)
+	}
+	if saved.Now != nil {
+		return saved.Now.normalized(), nil
+	}
 	var r SyncRules
 	if err := json.Unmarshal([]byte(raw), &r); err != nil {
 		return SyncRules{}, fmt.Errorf("store: corrupt sync rules: %w", err)
@@ -130,10 +195,60 @@ func (s *Store) SetSyncRules(ctx context.Context, r SyncRules) (SyncRules, error
 	})
 }
 
-// SetAutoRules changes the automatic rules and keeps the manual lists.
-func (s *Store) SetAutoRules(ctx context.Context, allDMs, allGroups bool, folderIDs []int) (SyncRules, error) {
+// SetAutoRules changes the automatic rules to those of auto and keeps the
+// manual lists. A folder that is new in it brings its channels. One that was
+// chosen before stays as it is, whatever auto.FoldersWithoutChannels says.
+func (s *Store) SetAutoRules(ctx context.Context, auto SyncRules) (SyncRules, error) {
 	return s.editRules(ctx, func(tx *sql.Tx, r *SyncRules) error {
-		r.AutoAllDMs, r.AutoAllGroups, r.AutoFolderIDs = allDMs, allGroups, folderIDs
+		auto.FoldersWithoutChannels = r.FoldersWithoutChannels
+		auto.ManualIncludeIDs, auto.ManualExcludeIDs = r.ManualIncludeIDs, r.ManualExcludeIDs
+		*r = auto
+		return nil
+	})
+}
+
+// RuleChange switches single rules. What is nil stays as it is.
+type RuleChange struct {
+	DMs      *bool `json:"dms,omitempty"`
+	Bots     *bool `json:"bots,omitempty"`
+	Groups   *bool `json:"groups,omitempty"`
+	Channels *bool `json:"channels,omitempty"`
+	// Folders switches single folders (dialog filter ids) on or off. One that
+	// was off brings its channels.
+	Folders map[int]bool `json:"folders,omitempty"`
+	// FolderChannels are chosen folders whose channels are to be read, too
+	// (see SyncRules.FoldersWithoutChannels).
+	FolderChannels []int `json:"folder_channels,omitempty"`
+}
+
+// Empty reports whether c changes nothing.
+func (c RuleChange) Empty() bool {
+	return c.DMs == nil && c.Bots == nil && c.Groups == nil && c.Channels == nil && len(c.Folders) == 0 && len(c.FolderChannels) == 0
+}
+
+// ChangeRules applies c and returns the rules after it.
+func (s *Store) ChangeRules(ctx context.Context, c RuleChange) (SyncRules, error) {
+	return s.editRules(ctx, func(tx *sql.Tx, r *SyncRules) error {
+		for to, on := range map[*bool]*bool{&r.AutoAllDMs: c.DMs, &r.AutoAllBots: c.Bots, &r.AutoAllGroups: c.Groups, &r.AutoAllChannels: c.Channels} {
+			if on != nil {
+				*to = *on
+			}
+		}
+		for f, on := range c.Folders {
+			if f <= 0 {
+				return fmt.Errorf("store: invalid folder id %d", f)
+			}
+			r.AutoFolderIDs = slices.DeleteFunc(r.AutoFolderIDs, func(id int) bool { return id == f })
+			if on {
+				r.AutoFolderIDs = append(r.AutoFolderIDs, f)
+			}
+		}
+		for _, f := range c.FolderChannels {
+			if !slices.Contains(r.AutoFolderIDs, f) {
+				return fmt.Errorf("store: folder %d is not connected", f)
+			}
+		}
+		r.FoldersWithoutChannels = slices.DeleteFunc(r.FoldersWithoutChannels, func(f int) bool { return slices.Contains(c.FolderChannels, f) })
 		return nil
 	})
 }
@@ -143,26 +258,36 @@ func (s *Store) SetAutoRules(ctx context.Context, allDMs, allGroups bool, folder
 // chat, the include list.
 func (s *Store) SetChatsSync(ctx context.Context, ids []int64, on bool) (SyncRules, error) {
 	return s.editRules(ctx, func(tx *sql.Tx, r *SyncRules) error {
-		folders, err := folderMap(ctx, tx)
+		moved, err := movedGroups(ctx, tx)
+		if err != nil {
+			return err
+		}
+		folders, err := folderMap(ctx, tx, moved)
 		if err != nil {
 			return err
 		}
 		for _, id := range ids {
+			if to, ok := moved[id]; ok {
+				id = to
+			}
 			if id == TelegramServiceNotificationsUserID {
 				if on {
 					return ErrServiceNotifications
 				}
 				continue // never on
 			}
-			var kind string
-			err := tx.QueryRowContext(ctx, `SELECT kind FROM chats WHERE id = ?`, id).Scan(&kind)
+			c := facts{id: id, folders: folders[id]}
+			err := tx.QueryRowContext(ctx, `SELECT kind, bot FROM chats WHERE id = ?`, id).Scan(&c.kind, &c.bot)
 			if errors.Is(err, sql.ErrNoRows) {
 				return fmt.Errorf("store: unknown chat %d", id)
 			}
 			if err != nil {
 				return err
 			}
-			matched := r.matched(kind, folders[id])
+			if _, err := tx.ExecContext(ctx, `UPDATE chats SET held = 0 WHERE id = ?`, id); err != nil { // the user decided
+				return err
+			}
+			matched := r.matched(c)
 			switch {
 			case matched && on:
 				r.ManualExcludeIDs = without(r.ManualExcludeIDs, id)
@@ -188,12 +313,23 @@ func without(ids []int64, id int64) []int64 {
 // by hand (the CLI's `allow`). Unknown chats are rejected.
 func (s *Store) SetSelected(ctx context.Context, ids []int64) error {
 	_, err := s.editRules(ctx, func(tx *sql.Tx, r *SyncRules) error {
-		for _, id := range ids {
+		moved, err := movedGroups(ctx, tx)
+		if err != nil {
+			return err
+		}
+		ids := slices.Clone(ids)
+		for i, id := range ids {
+			if to, ok := moved[id]; ok {
+				ids[i] = to
+			}
 			if id == TelegramServiceNotificationsUserID {
 				return ErrServiceNotifications
 			}
-			var one int
-			if err := tx.QueryRowContext(ctx, `SELECT 1 FROM chats WHERE id = ?`, id).Scan(&one); err != nil {
+			res, err := tx.ExecContext(ctx, `UPDATE chats SET held = 0 WHERE id = ?`, id)
+			if err != nil {
+				return err
+			}
+			if n, _ := res.RowsAffected(); n == 0 {
 				return fmt.Errorf("store: unknown chat %d", id)
 			}
 		}
@@ -209,6 +345,12 @@ func (s *Store) editRules(ctx context.Context, edit func(tx *sql.Tx, r *SyncRule
 		return SyncRules{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	// Writing first takes the write lock, so this waits for a change that is
+	// being made elsewhere. A transaction that has read before it writes can't
+	// wait: SQLite refuses it.
+	if _, err := tx.ExecContext(ctx, `UPDATE sync_rules SET rules = rules WHERE id = 1`); err != nil {
+		return SyncRules{}, err
+	}
 	r, err := loadRules(ctx, tx)
 	if err != nil {
 		return SyncRules{}, err
@@ -222,7 +364,7 @@ func (s *Store) editRules(ctx context.Context, edit func(tx *sql.Tx, r *SyncRule
 			return SyncRules{}, fmt.Errorf("store: invalid folder id %d", f)
 		}
 	}
-	if err := saveRules(ctx, tx, r); err != nil {
+	if err := saveRules(ctx, tx, r, nil); err != nil {
 		return SyncRules{}, err
 	}
 	if err := applyRules(ctx, tx); err != nil {
@@ -231,17 +373,57 @@ func (s *Store) editRules(ctx context.Context, edit func(tx *sql.Tx, r *SyncRule
 	return r, tx.Commit()
 }
 
-func saveRules(ctx context.Context, tx *sql.Tx, r SyncRules) error {
-	b, err := json.Marshal(r.normalized())
+// saveRules writes the rules under "now". Next to it are the fields that a
+// version before AutoAllBots reads, in a form that opens no more there than the
+// rules do here: auto_all_dms, which covers bots for it, is on only if both are,
+// and none of the closed chats is left to its rules. applyRules, which has to run
+// before the transaction ends, knows which chats those are.
+//
+// When such a version changes the rules, it drops "now". What it can't express,
+// for example All Channels, is then off.
+func saveRules(ctx context.Context, tx *sql.Tx, r SyncRules, closed []int64) error {
+	r = r.normalized()
+	b, err := json.Marshal(struct {
+		DMs     bool      `json:"auto_all_dms"`
+		Groups  bool      `json:"auto_all_groups"`
+		Folders []int     `json:"auto_folder_ids"`
+		Include []int64   `json:"manual_include_ids"`
+		Exclude []int64   `json:"manual_exclude_ids"`
+		Now     SyncRules `json:"now"`
+	}{
+		r.AutoAllDMs && r.AutoAllBots, r.AutoAllGroups, r.AutoFolderIDs,
+		slices.DeleteFunc(slices.Clone(r.ManualIncludeIDs), func(id int64) bool { return slices.Contains(closed, id) || slices.Contains(r.ManualExcludeIDs, id) }),
+		sortedUnique(slices.Concat(r.ManualExcludeIDs, closed)), r,
+	})
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO sync_rules(id, rules) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET rules = excluded.rules`, string(b))
+	_, err = tx.ExecContext(ctx, `INSERT INTO sync_rules(id, rules) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET rules = excluded.rules WHERE rules != excluded.rules`, string(b))
 	return err
 }
 
-// folderMap returns, per chat, the folders it belongs to.
-func folderMap(ctx context.Context, tx *sql.Tx) (map[int64]map[int]bool, error) {
+// opensBefore reports whether a version before AutoAllBots may read a chat by
+// its rules, or because it is in the include list.
+func (r SyncRules) opensBefore(row int64, c facts) bool {
+	inFolder := slices.ContainsFunc(r.AutoFolderIDs, func(f int) bool { return c.folders[f] })
+	switch c.kind {
+	case KindUser:
+		inFolder = inFolder || r.AutoAllDMs && r.AutoAllBots
+	case KindGroup:
+		inFolder = inFolder || r.AutoAllGroups
+	case KindOther:
+		// It takes the direct messages of a channel for a group, and works out
+		// the folders with that.
+		inFolder = r.AutoAllGroups || len(r.AutoFolderIDs) > 0
+	default:
+		inFolder = false
+	}
+	return inFolder || slices.Contains(r.ManualIncludeIDs, row)
+}
+
+// folderMap returns, per chat, the folders it belongs to. A folder that names a
+// group by the id from before its upgrade holds the supergroup.
+func folderMap(ctx context.Context, tx *sql.Tx, moved map[int64]int64) (map[int64]map[int]bool, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT folder_id, chat_id FROM folder_chats`)
 	if err != nil {
 		return nil, err
@@ -253,6 +435,9 @@ func folderMap(ctx context.Context, tx *sql.Tx) (map[int64]map[int]bool, error) 
 		var id int64
 		if err := rows.Scan(&f, &id); err != nil {
 			return nil, err
+		}
+		if to, ok := moved[id]; ok {
+			id = to
 		}
 		if out[id] == nil {
 			out[id] = map[int]bool{}
@@ -272,33 +457,51 @@ func applyRules(ctx context.Context, tx *sql.Tx) error {
 	if err != nil {
 		return err
 	}
-	folders, err := folderMap(ctx, tx)
+	moved, err := movedGroups(ctx, tx)
+	if err != nil {
+		return err
+	}
+	r.followMoves(moved)
+	folders, err := folderMap(ctx, tx, moved)
 	if err != nil {
 		return err
 	}
 	type row struct {
-		id   int64
-		kind string
-		src  string
+		id  int64
+		src string
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT id, kind, sync_source FROM chats`)
+	rows, err := tx.QueryContext(ctx, `SELECT id, kind, bot, sync_source, held FROM chats`)
 	if err != nil {
 		return err
 	}
 	var changed []row
+	closed := []int64{} // see saveRules
 	for rows.Next() {
-		var c row
-		if err := rows.Scan(&c.id, &c.kind, &c.src); err != nil {
+		var id int64
+		var c facts
+		var was string
+		if err := rows.Scan(&id, &c.kind, &c.bot, &was, &c.held); err != nil {
 			rows.Close()
 			return err
 		}
-		if src := r.source(c.id, c.kind, folders[c.id]); src != c.src {
-			c.src = src
-			changed = append(changed, c)
+		// The messages from before an upgrade are readable if the group is.
+		if c.id = id; moved[id] != 0 {
+			c.id = moved[id]
+		}
+		c.folders = folders[c.id]
+		src := r.source(c)
+		if src != was {
+			changed = append(changed, row{id, src})
+		}
+		if !syncs(src) && r.opensBefore(id, c) {
+			closed = append(closed, id)
 		}
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
+		return err
+	}
+	if err := saveRules(ctx, tx, r, closed); err != nil {
 		return err
 	}
 	for _, c := range changed {
@@ -317,7 +520,9 @@ func applyRules(ctx context.Context, tx *sql.Tx) error {
 }
 
 // SetFolderMembers records which chats each Telegram folder holds (all
-// folders at once; a folder left out is gone) and applies the rules.
+// folders at once; a folder left out is gone) and applies the rules. It leaves out
+// a supergroup that is held, or that no chat list has brought yet: whether it
+// belongs there is open. The next sync round adds it.
 func (s *Store) SetFolderMembers(ctx context.Context, members map[int][]int64) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -331,6 +536,16 @@ func (s *Store) SetFolderMembers(ctx context.Context, members map[int][]int64) e
 		for _, id := range ids {
 			if id == TelegramServiceNotificationsUserID {
 				continue
+			}
+			if isSupergroup(id) {
+				var settled bool
+				if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM chats WHERE id = ?1 AND held = 0)
+					OR EXISTS (SELECT 1 FROM moved_groups WHERE new_id = ?1) AND NOT EXISTS (SELECT 1 FROM chats WHERE id = ?1)`, id).Scan(&settled); err != nil {
+					return err
+				}
+				if !settled {
+					continue
+				}
 			}
 			if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO folder_chats(folder_id, chat_id) VALUES (?, ?)`, f, id); err != nil {
 				return err
@@ -363,7 +578,10 @@ func (s *Store) FolderChatIDs(ctx context.Context, folder int) ([]int64, error) 
 
 // EnsureChat adds a chat first seen in a live update (a new DM or group) and
 // applies the rules to it, so its messages are kept if a rule covers it.
-// A chat already known is left as it is. Reports whether it was added.
+// Of a chat already known only the kind is corrected. Reports whether it was added.
+//
+// A new supergroup may be the upgrade of a group that the user excluded, for
+// example. It is then held until the next sync round finds out.
 func (s *Store) EnsureChat(ctx context.Context, c Chat) (bool, error) {
 	if c.ID == 0 || !validKind(c.Kind) {
 		return false, fmt.Errorf("store: invalid chat %d/%q", c.ID, c.Kind)
@@ -376,29 +594,43 @@ func (s *Store) EnsureChat(ctx context.Context, c Chat) (bool, error) {
 		return false, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	res, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO chats(id, kind, title, username, access_hash, last_message_at) VALUES (?, ?, ?, ?, ?, ?)`,
-		c.ID, c.Kind, c.Title, c.Username, c.AccessHash, unix(c.LastMessageAt))
+	held := false
+	if c.Kind == KindGroup && isSupergroup(c.ID) {
+		if held, err = mayBeUpgrade(ctx, tx, c.ID); err != nil {
+			return false, err
+		}
+	}
+	res, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO chats(id, kind, bot, title, username, access_hash, last_message_at, held) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		c.ID, c.Kind, c.Bot, c.Title, c.Username, c.AccessHash, unix(c.LastMessageAt), held)
 	if err != nil {
 		return false, err
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return false, nil
+	added, _ := res.RowsAffected()
+	if added == 0 {
+		res, err := tx.ExecContext(ctx, `UPDATE chats SET kind = ?1, bot = ?2 WHERE id = ?3 AND (kind != ?1 OR bot IS NOT ?2)`, c.Kind, c.Bot, c.ID)
+		if err != nil {
+			return false, err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return false, nil
+		}
 	}
 	if err := applyRules(ctx, tx); err != nil {
 		return false, err
 	}
-	return true, tx.Commit()
+	return added > 0, tx.Commit()
 }
 
 // BackfillPlan picks, from the synced chats (newest activity first, as
-// SelectedChats returns them), the ones whose history is fetched: every
-// chat included by hand and the MaxAutoBackfill most recent rule-matched
-// chats.
+// SelectedChats returns them), the ones whose history is fetched: every chat
+// included by hand, and the most recent rule-matched ones (MaxAutoBackfill, and
+// MaxChannelBackfill channels). A group from before its upgrade gets no new
+// messages.
 func BackfillPlan(selected []Chat) []Chat {
 	live := LiveOnly(selected)
 	out := []Chat{}
 	for _, c := range selected {
-		if !live[c.ID] {
+		if !live[c.ID] && c.MovedTo == 0 {
 			out = append(out, c)
 		}
 	}
@@ -406,16 +638,20 @@ func BackfillPlan(selected []Chat) []Chat {
 }
 
 // LiveOnly returns the synced rule-matched chats past the first
-// MaxAutoBackfill (newest activity first): no history is fetched for them,
-// only messages that arrive while GramCrew runs.
+// MaxAutoBackfill, or MaxChannelBackfill for channels (newest activity first):
+// no history is fetched for them, only messages that arrive while GramCrew runs.
 func LiveOnly(chats []Chat) map[int64]bool {
 	out := map[int64]bool{}
-	n := 0
+	rest, channels := 0, 0
 	for _, c := range chats {
-		if !c.Selected || c.SyncSource != SourceAuto {
+		if !c.Selected || c.SyncSource != SourceAuto || c.MovedTo != 0 {
 			continue
 		}
-		if n++; n > MaxAutoBackfill {
+		n, limit := &rest, MaxAutoBackfill
+		if c.Kind == KindChannel {
+			n, limit = &channels, MaxChannelBackfill
+		}
+		if *n++; *n > limit {
 			out[c.ID] = true
 		}
 	}
@@ -456,7 +692,7 @@ func migrateRules(db *sql.DB) error {
 		ids = append(ids, id)
 	}
 	rows.Close()
-	if err := saveRules(ctx, tx, SyncRules{ManualIncludeIDs: ids}); err != nil {
+	if err := saveRules(ctx, tx, SyncRules{ManualIncludeIDs: ids}, nil); err != nil {
 		return err
 	}
 	if err := applyRules(ctx, tx); err != nil {

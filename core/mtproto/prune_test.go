@@ -26,12 +26,12 @@ type topAPI struct {
 	during func()
 }
 
-func (a *topAPI) Dialogs(ctx context.Context, max int) ([]store.Chat, error) {
+func (a *topAPI) Dialogs(ctx context.Context, max int) (store.ChatList, error) {
 	var out []store.Chat
 	for id, top := range a.tops {
 		out = append(out, store.Chat{ID: id, Kind: a.kinds[id], Title: fmt.Sprint("chat ", id), TopMsgID: top})
 	}
-	return out, nil
+	return store.ChatList{Chats: out}, nil
 }
 
 func (a *topAPI) History(ctx context.Context, c store.Chat, minID int, since time.Time, max int) ([]store.Message, int, error) {
@@ -354,7 +354,8 @@ func TestDialogsReportTheNewestMessage(t *testing.T) {
 			Chats: []tg.ChatClass{&tg.Chat{ID: 2, Title: "Family", Photo: &tg.ChatPhotoEmpty{}}, &tg.Channel{ID: 3, Title: "News", Broadcast: true, Photo: &tg.ChatPhotoEmpty{}}},
 		}, out)
 	}}
-	chats, err := NewGateway(tg.NewClient(Chain(net, Guard()))).Dialogs(context.Background(), 100)
+	list, err := NewGateway(tg.NewClient(Chain(net, Guard()))).Dialogs(context.Background(), 100)
+	chats := list.Chats
 	if err != nil || len(chats) != 3 {
 		t.Fatalf("%v %+v", err, chats)
 	}

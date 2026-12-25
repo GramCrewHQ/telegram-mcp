@@ -4,11 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/gotd/td/tg"
+
+	"github.com/GramCrewHQ/telegram-mcp/core/store"
 )
 
 // peerInfo is what the chat list screen needs about a dialog beyond
@@ -23,7 +26,14 @@ type peerInfo struct {
 	archived bool
 	muted    bool
 	unread   bool
+	// recent: among the first of the last chat list, so the four above are
+	// right. The others are from an earlier, longer list.
+	recent bool
 }
+
+// recentDialogs is how many chats every sync round reads. The rest of a long
+// list is read once a day (see Syncer.MaxAllDialogs).
+const recentDialogs = 300
 
 // PhotoRef identifies a chat's current small profile photo. ID 0 means the
 // chat has none (show initials).
@@ -70,11 +80,44 @@ func (e entities) info(p tg.PeerClass) (peerInfo, bool) {
 	return pi, true
 }
 
+// forgetPeers drops chats that are gone.
+func (g *Gateway) forgetPeers(ids []int64) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	left := maps.Clone(g.peers)
+	for _, id := range ids {
+		delete(left, id)
+	}
+	g.peers = left
+}
+
+// rememberPeers adds the chats of a list to those of earlier ones.
 func (g *Gateway) rememberPeers(peers map[int64]peerInfo) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.peers = peers
-	g.peersLoaded = true
+	if g.peers == nil {
+		g.peers = map[int64]peerInfo{}
+	}
+	all := maps.Clone(g.peers) // FolderMembers may be reading the old one
+	for id, p := range all {
+		p.recent = false
+		all[id] = p
+	}
+	maps.Copy(all, peers)
+	g.peers, g.peersLoaded = all, true
+}
+
+// inherit takes over the chats that an earlier connection of the same account
+// has read.
+func (g *Gateway) inherit(old *Gateway) {
+	old.mu.Lock()
+	peers, self := old.peers, old.selfID
+	old.mu.Unlock()
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if self == g.selfID {
+		g.peers = maps.Clone(peers)
+	}
 }
 
 // PeersLoaded reports whether the chat list was read in this session
@@ -184,7 +227,7 @@ func (g *Gateway) Folders(ctx context.Context) ([]Folder, error) {
 	if err != nil {
 		return nil, err
 	}
-	return g.FolderMembers(res), nil
+	return g.FolderMembers(res, nil), nil
 }
 
 // FolderFilters asks Telegram for the folder definitions.
@@ -195,8 +238,10 @@ func (g *Gateway) FolderFilters(ctx context.Context) (*tg.MessagesDialogFilters,
 // FolderMembers works out which known chats (from the last Dialogs) belong
 // to each folder, the way Telegram does: pinned and included chats always,
 // excluded chats never, otherwise the chat types the folder lists minus
-// muted, read or archived chats if it says so. No network.
-func (g *Gateway) FolderMembers(res *tg.MessagesDialogFilters) []Folder {
+// muted, read or archived chats if it says so. That last part is only known of
+// the most recent chats, so such a folder has no others. A folder can still name
+// a group by its id from before an upgrade: moved has old id to new id. No network.
+func (g *Gateway) FolderMembers(res *tg.MessagesDialogFilters, moved map[int64]int64) []Folder {
 	g.mu.Lock()
 	peers, selfID := g.peers, g.selfID
 	g.mu.Unlock()
@@ -222,25 +267,40 @@ func (g *Gateway) FolderMembers(res *tg.MessagesDialogFilters) []Folder {
 		if f.Title == "" {
 			f.Title = fmt.Sprintf("Folder %d", f.ID)
 		}
-		in := map[int64]bool{}
-		for _, p := range append(append([]tg.InputPeerClass{}, pinned...), incl...) {
-			if id := inputPeerID(p, selfID); id != 0 {
-				in[id] = true
+		named := func(list []tg.InputPeerClass) map[int64]bool {
+			ids := map[int64]bool{}
+			for _, p := range list {
+				id := inputPeerID(p, selfID)
+				if to, ok := moved[id]; ok {
+					id = to
+				}
+				if id != 0 && id != store.TelegramServiceNotificationsUserID {
+					ids[id] = true
+				}
 			}
+			return ids
 		}
-		excluded := map[int64]bool{}
-		for _, p := range excl {
-			if id := inputPeerID(p, selfID); id != 0 {
-				excluded[id] = true
-			}
-		}
+		in, excluded := named(slices.Concat(pinned, incl)), named(excl)
 		f.ChatIDs = []int64{}
+		for _, to := range moved { // named in the folder, but not in a chat list yet
+			if _, known := peers[to]; in[to] && !known {
+				f.ChatIDs = append(f.ChatIDs, to)
+			}
+		}
 		for id, p := range peers {
+			if to, ok := moved[id]; ok {
+				// The old group stands for the new one until that is listed.
+				if _, known := peers[to]; known || in[to] {
+					continue
+				}
+				id = to
+			}
 			if in[id] || (!excluded[id] && df != nil && matches(df, p)) {
 				f.ChatIDs = append(f.ChatIDs, id)
 			}
 		}
 		slices.Sort(f.ChatIDs)
+		f.ChatIDs = slices.Compact(f.ChatIDs)
 		out = append(out, f)
 	}
 	return out
@@ -257,6 +317,9 @@ func matches(f *tg.DialogFilter, p peerInfo) bool {
 		typeOK = f.Broadcasts
 	}
 	if !typeOK {
+		return false
+	}
+	if (f.ExcludeMuted || f.ExcludeRead || f.ExcludeArchived) && !p.recent {
 		return false
 	}
 	return !(f.ExcludeMuted && p.muted) && !(f.ExcludeRead && !p.unread) && !(f.ExcludeArchived && p.archived)

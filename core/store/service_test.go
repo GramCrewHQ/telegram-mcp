@@ -88,7 +88,7 @@ func noService(t *testing.T, s *Store) {
 func TestAllDMsNeverCoverServiceNotifications(t *testing.T) {
 	s, ctx := openTest(t), context.Background()
 	seedService(t, s)
-	if _, err := s.SetAutoRules(ctx, true, true, nil); err != nil {
+	if _, err := s.SetAutoRules(ctx, SyncRules{AutoAllDMs: true, AutoAllBots: true, AutoAllGroups: true, AutoAllChannels: true}); err != nil {
 		t.Fatal(err)
 	}
 	noService(t, s)
@@ -110,7 +110,7 @@ func TestFolderRuleNeverCoversServiceNotifications(t *testing.T) {
 	if err := s.SetFolderMembers(ctx, map[int][]int64{2: {alice, service}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.SetAutoRules(ctx, false, false, []int{2}); err != nil {
+	if _, err := s.SetAutoRules(ctx, SyncRules{AutoFolderIDs: []int{2}}); err != nil {
 		t.Fatal(err)
 	}
 	if ids, err := s.FolderChatIDs(ctx, 2); err != nil || !slices.Equal(ids, []int64{alice}) {
@@ -190,7 +190,7 @@ func TestServiceNotificationsInAnOldIndex(t *testing.T) {
 		t.Errorf("rules = %+v, %v", r, err)
 	}
 	// Settings of an old index must stay editable.
-	if _, err := s.SetAutoRules(ctx, true, false, nil); err != nil {
+	if _, err := s.SetAutoRules(ctx, SyncRules{AutoAllDMs: true}); err != nil {
 		t.Error(err)
 	}
 	noService(t, s)
