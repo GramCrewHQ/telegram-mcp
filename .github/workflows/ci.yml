@@ -20,7 +20,13 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      - run: bash .github/check-server.sh
+      - name: Validate bundles
+        run: |
+          if ! python3 -c 'import yaml' 2>/dev/null; then
+            export PYTHONPATH="$(mktemp -d)"
+            python3 -m pip install --target "$PYTHONPATH" PyYAML==6.0.3
+          fi
+          bash scripts/validate-bundles.sh
       - run: node --test npm/test/launcher.test.mjs
       - name: gofmt
         run: test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)

@@ -1,0 +1,22 @@
+{
+  "name": "gramcrew-telegram",
+  "version": "0.3.0",
+  "description": "Read connected Telegram chats and save drafts for manual review.",
+  "contextFileName": "GEMINI.md",
+  "mcpServers": {
+    "gramcrew": {"command": "gramcrew", "args": ["mcp"]}
+  },
+  "settings": [
+    {
+      "name": "Telegram API ID",
+      "description": "Optional. Leave both fields blank if GramCrew is configured.",
+      "envVar": "GRAMCREW_TELEGRAM_API_ID"
+    },
+    {
+      "name": "Telegram API hash",
+      "description": "Optional. Provide only together with the API ID.",
+      "envVar": "GRAMCREW_TELEGRAM_API_HASH",
+      "sensitive": true
+    }
+  ]
+}

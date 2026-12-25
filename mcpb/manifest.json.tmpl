@@ -1,0 +1,39 @@
+{
+  "manifest_version": "0.3",
+  "name": "gramcrew-telegram",
+  "display_name": "GramCrew for Telegram",
+  "version": "0.3.0",
+  "description": "Search connected Telegram chats and save drafts. Sign in and select chats in GramCrew first.",
+  "author": {"name": "GramCrew"},
+  "license": "Apache-2.0",
+  "server": {
+    "type": "node",
+    "entry_point": "server/index.js",
+    "mcp_config": {
+      "command": "node",
+      "args": ["@{__dirname}/server/index.js", "mcp"],
+      "env": {
+        "GRAMCREW_TELEGRAM_API_ID": "@{user_config.api_id}",
+        "GRAMCREW_TELEGRAM_API_HASH": "@{user_config.api_hash}"
+      }
+    }
+  },
+  "user_config": {
+    "api_id": {
+      "type": "string",
+      "title": "Telegram API ID",
+      "description": "Optional. Leave both fields blank to use your local configuration.",
+      "required": false,
+      "default": "",
+      "sensitive": true
+    },
+    "api_hash": {
+      "type": "string",
+      "title": "Telegram API hash",
+      "description": "Optional. Set together with the Telegram API ID.",
+      "required": false,
+      "default": "",
+      "sensitive": true
+    }
+  }
+}

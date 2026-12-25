@@ -1,0 +1,5 @@
+{
+  "mcpServers": {
+    "gramcrew": {"command": "gramcrew", "args": ["mcp"]}
+  }
+}
