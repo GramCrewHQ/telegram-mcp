@@ -1,7 +1,7 @@
 {
   "name": "gramcrew-telegram",
   "displayName": "GramCrew for Telegram",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Summarize connected Telegram chats, search decisions and save reply drafts.",
   "author": {"name": "GramCrew"},
   "license": "Apache-2.0",

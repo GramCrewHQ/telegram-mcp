@@ -1,6 +1,6 @@
 {
   "name": "@gramcrew/telegram-mcp",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Local-first multi-account Telegram MCP gateway with explicit chat allowlists, unread badge protection, draft-by-default replies, and an audit log.",
   "mcpName": "io.github.GramCrewHQ/telegram-mcp",
   "keywords": ["mcp", "mcp-server", "model-context-protocol", "telegram"],
