@@ -4,7 +4,7 @@
   "description": "Read connected Telegram chats and save drafts for manual review.",
   "contextFileName": "GEMINI.md",
   "mcpServers": {
-    "gramcrew": {"command": "gramcrew", "args": ["mcp"]}
+    "GramCrew": {"command": "gramcrew", "args": ["mcp"]}
   },
   "settings": [
     {

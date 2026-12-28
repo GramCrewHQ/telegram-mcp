@@ -98,6 +98,7 @@ func NewCoreServer(version string, d Deps) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
+	s.Title = ServerName
 	s.now, s.live = d.Now, t.live
 	if d.TokenSaver != nil {
 		short, err := compactDefs(defs)

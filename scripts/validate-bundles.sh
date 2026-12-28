@@ -17,7 +17,7 @@ def read(path):
 
 version = read("server.json")["version"]
 check(read("npm/package.json")["version"] == version, "npm version")
-servers = {"gramcrew": {"command": "gramcrew", "args": ["mcp"]}}
+servers = {"GramCrew": {"command": "gramcrew", "args": ["mcp"]}}
 check(read(".mcp.json") == {"mcpServers": servers}, ".mcp.json")
 plugin = read(".claude-plugin/plugin.json")
 gemini = read("gemini-extension.json")

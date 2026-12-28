@@ -99,6 +99,12 @@ func TestAnswersWithoutTheTokenSaverAreThoseOfV020(t *testing.T) {
 	if err := json.Unmarshal(raw, &want); err != nil || len(want) != len(goldenCalls) {
 		t.Fatal(err, len(want))
 	}
+	// Since then the handshake has a display name as well. The name is the same.
+	const v020, titled = `"serverInfo":{"name":"gramcrew",`, `"serverInfo":{"name":"gramcrew","title":"GramCrew",`
+	if !bytes.Contains(want[0], []byte(v020)) {
+		t.Fatalf("not the handshake: %s", want[0])
+	}
+	want[0] = bytes.Replace(want[0], []byte(v020), []byte(titled), 1)
 	for name, d := range withoutTokenSaver(t) {
 		s, err := NewCoreServer("0.2.0", d)
 		if err != nil {

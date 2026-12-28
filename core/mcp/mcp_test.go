@@ -315,6 +315,9 @@ func TestStdioProxy(t *testing.T) {
 
 func TestGenericConfig(t *testing.T) {
 	c := GenericConfig(Endpoint(47821), "abc")
+	if !strings.Contains(c, `"GramCrew": {`) {
+		t.Fatalf("the client shows this name: %s", c)
+	}
 	if !strings.Contains(c, `"url": "http://127.0.0.1:47821/mcp"`) || !strings.Contains(c, "Bearer abc") {
 		t.Fatal(c)
 	}

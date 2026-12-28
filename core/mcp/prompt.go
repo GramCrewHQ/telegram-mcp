@@ -5,8 +5,9 @@ import (
 	"fmt"
 )
 
-// ServerName is the key GramCrew registers under in client configs.
-const ServerName = "gramcrew"
+// ServerName is the key GramCrew registers under in client configs and the
+// title it announces, which is what AI apps show. It used to be "gramcrew".
+const ServerName = "GramCrew"
 
 // ProxyArg starts the stdio bridge (`<GramCrew binary> mcp-proxy`).
 const ProxyArg = "mcp-proxy"
@@ -51,7 +52,7 @@ If you can only start local commands (stdio), use instead:
 - args: ["%[6]s"]
 
 Steps:
-1. Add this MCP server to your own settings (ask me before editing files or restarting if you need to).
+1. Add this MCP server to your own settings (ask me before editing files or restarting if you need to). If this local server is already there as "gramcrew", replace that entry instead of adding a second one.
 2. Call the GramCrew tool list_connected_chats once to confirm the connection. GramCrew shows "Connected" as soon as it hears from you.
 3. If it says Telegram is not signed in yet, tell me to scan the QR code in GramCrew.
 

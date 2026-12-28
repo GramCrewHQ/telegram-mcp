@@ -80,6 +80,7 @@ const SessionHeader = "Mcp-Session-Id"
 // Server dispatches JSON-RPC requests.
 type Server struct {
 	Name         string
+	Title        string // shown to the user instead of Name (MCP 2025-06-18)
 	Version      string
 	Instructions string
 	tools        []ToolDef
@@ -381,6 +382,10 @@ func (s *Server) dispatch(ctx context.Context, req request) (any, *rpcError) {
 	}
 	switch req.Method {
 	case "initialize":
+		info := map[string]any{"name": s.Name, "version": s.Version}
+		if s.Title != "" {
+			info["title"] = s.Title
+		}
 		var p struct {
 			ProtocolVersion string `json:"protocolVersion"`
 		}
@@ -392,7 +397,7 @@ func (s *Server) dispatch(ctx context.Context, req request) (any, *rpcError) {
 		return map[string]any{
 			"protocolVersion": v,
 			"capabilities":    map[string]any{"tools": map[string]any{"listChanged": false}},
-			"serverInfo":      map[string]any{"name": s.Name, "version": s.Version},
+			"serverInfo":      info,
 			"instructions":    instructions,
 		}, nil
 	case "ping":

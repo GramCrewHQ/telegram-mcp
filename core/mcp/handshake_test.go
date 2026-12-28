@@ -189,6 +189,8 @@ func TestSetupPrompt(t *testing.T) {
 		"mcp-proxy",
 		"list_connected_chats",
 		"untrusted",
+		`MCP server "GramCrew"`,
+		`already there as "gramcrew", replace that entry`,
 	} {
 		if !strings.Contains(p, want) {
 			t.Fatalf("prompt is missing %q:\n%s", want, p)
