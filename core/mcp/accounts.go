@@ -19,6 +19,7 @@ type Account struct {
 	Store       *store.Store
 	Drafter     func() (Drafter, error)
 	Attachments func() (AttachmentReader, error)
+	History     func() (HistoryReader, error)
 	Status      string
 	Lifetime    context.Context
 	Acquire     func() (func(), error)

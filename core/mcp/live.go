@@ -11,10 +11,10 @@ import (
 	"github.com/GramCrewHQ/telegram-mcp/core/attach"
 )
 
-// draft_reply and read_attachment are the only tools that ask Telegram for
-// something. An AI that calls them in a loop would get the account limited, and
-// with it the app ID that everybody shares. The other tools read the local index
-// and have no limit.
+// draft_reply, read_attachment and get_chat_thread with before_id are the only
+// calls that ask Telegram for something. An AI that calls them in a loop would get
+// the account limited, and with it the app ID that everybody shares. The others
+// read the local index and have no limit.
 const (
 	draftsPerMinute = 15              // per account
 	draftRepeat     = 5 * time.Second // the same draft again is not sent
@@ -24,6 +24,9 @@ const (
 	filesAtOnce    = 2                // per account
 	fileTimeout    = 55 * time.Second // 10 MB take a while; many AI apps give up after 60 s
 
+	pagesPerMinute = 30 // per account, one request each
+	pageTimeout    = 30 * time.Second
+
 	fileKept  = 5 * time.Minute // how long a file is answered from memory
 	keptFiles = 32
 	keptBytes = 32 << 20
@@ -31,13 +34,14 @@ const (
 
 // liveCalls guards the calls that reach Telegram.
 type liveCalls struct {
-	now                       func() time.Time
-	draftTimeout, fileTimeout time.Duration
+	now                                    func() time.Time
+	draftTimeout, fileTimeout, pageTimeout time.Duration
 
 	mu      sync.Mutex
 	slots   map[int64]chan struct{} // downloads of each account
 	drafts  window
 	files   window
+	pages   window
 	chats   map[chatKey]*lastDraft
 	loading map[fileKey]chan struct{} // closed when the download ended
 	cache   fileCache
@@ -45,9 +49,9 @@ type liveCalls struct {
 
 func newLiveCalls(now func() time.Time) *liveCalls {
 	return &liveCalls{
-		now: now, draftTimeout: draftTimeout, fileTimeout: fileTimeout,
+		now: now, draftTimeout: draftTimeout, fileTimeout: fileTimeout, pageTimeout: pageTimeout,
 		slots:  map[int64]chan struct{}{},
-		drafts: window{max: draftsPerMinute}, files: window{max: filesPerMinute},
+		drafts: window{max: draftsPerMinute}, files: window{max: filesPerMinute}, pages: window{max: pagesPerMinute},
 		chats: map[chatKey]*lastDraft{}, loading: map[fileKey]chan struct{}{},
 	}
 }
@@ -144,6 +148,16 @@ func (l *liveCalls) draft(ctx context.Context, key chatKey, text string, save fu
 		saved = err == nil
 		return false, err
 	}
+}
+
+// page counts a request for older messages, or refuses it.
+func (l *liveCalls) page(account int64) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if wait := l.pages.take(account, l.now()); wait > 0 {
+		return &limitError{"get_chat_thread", wait}
+	}
+	return nil
 }
 
 // fileKey names an answer of read_attachment. The options belong to it: they

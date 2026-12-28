@@ -29,6 +29,12 @@ type AttachmentReader interface {
 	ReadAttachment(ctx context.Context, c store.Chat, messageID int, o attach.Options) (attach.Result, error)
 }
 
+// HistoryReader fetches the messages of a chat before one of them from Telegram
+// (mtproto.Runner in production).
+type HistoryReader interface {
+	Before(ctx context.Context, c store.Chat, before, limit int) (store.Page, error)
+}
+
 // Deps are the tool dependencies.
 type Deps struct {
 	Accounts func() []Account
@@ -243,6 +249,7 @@ func (t tools) getChatThread(ctx context.Context, args json.RawMessage) (string,
 		ChatID  int64    `json:"chat_id"`
 		Hours   int      `json:"hours"`
 		Limit   int      `json:"limit"`
+		Before  *int     `json:"before_id"`
 		withHeldBack
 	}
 	if err := decode(args, &a); err != nil {
@@ -261,11 +268,14 @@ func (t tools) getChatThread(ctx context.Context, args json.RawMessage) (string,
 		return "", err
 	}
 	noteSummary(ctx, "Read messages in %s", t.loggedTitle(c))
-	hours := clamp(a.Hours, 1, 168, 24)
 	limit := a.Limit
 	if limit == 0 {
 		limit = 30
 	}
+	if a.Before != nil { // however old, so hours says nothing; some clients always send it
+		return t.olderMessages(ctx, acct, c, *a.Before, store.ClampLimit(limit), isCompact(ctx) && !a.All)
+	}
+	hours := clamp(a.Hours, 1, 168, 24)
 	msgs, err := acct.Store.Recent(ctx, c.ID, t.d.Now().Add(-time.Duration(hours)*time.Hour), store.ClampLimit(limit))
 	if err != nil {
 		return "", err
@@ -276,7 +286,7 @@ func (t tools) getChatThread(ctx context.Context, args json.RawMessage) (string,
 	}
 	note := coverageNote(c, coverage)
 	if isCompact(ctx) && !a.All {
-		return compactThread(t.d.Filters(), excerpt{acct, c, msgs}, hours, note), nil
+		return compactThread(t.d.Filters(), excerpt{acct, c, msgs}, fmt.Sprintf(", last %dh", hours), note), nil
 	}
 	if note != "" {
 		note = " " + note

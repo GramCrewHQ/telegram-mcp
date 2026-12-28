@@ -296,7 +296,7 @@ func TestCompactToolDescriptions(t *testing.T) {
 		if want := d.Name == "get_chat_thread" || d.Name == "get_daily_brief"; has != want {
 			t.Errorf("%s: with_held_back %t", d.Name, has)
 		}
-		if d.Name == "get_chat_thread" && (len(d.InputSchema.Properties) != 5 || len(d.InputSchema.Required) != 1) {
+		if d.Name == "get_chat_thread" && (len(d.InputSchema.Properties) != 6 || len(d.InputSchema.Required) != 1) {
 			t.Errorf("%+v", d.InputSchema)
 		}
 	}

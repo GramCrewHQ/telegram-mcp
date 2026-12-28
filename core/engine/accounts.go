@@ -419,7 +419,13 @@ func (e *Engine) Accounts() []mcp.Account {
 		}
 		out = append(out, mcp.Account{Info: a.Account, Status: status, Store: a.Store, Lifetime: a.Calls, Acquire: a.Acquire,
 			Drafter:     func() (mcp.Drafter, error) { return gateway() },
-			Attachments: func() (mcp.AttachmentReader, error) { return gateway() }})
+			Attachments: func() (mcp.AttachmentReader, error) { return gateway() },
+			History: func() (mcp.HistoryReader, error) {
+				if _, err := gateway(); err != nil {
+					return nil, err
+				}
+				return a.Runner, nil
+			}})
 	}
 	return out
 }

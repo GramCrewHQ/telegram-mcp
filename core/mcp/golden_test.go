@@ -105,6 +105,16 @@ func TestAnswersWithoutTheTokenSaverAreThoseOfV020(t *testing.T) {
 		t.Fatalf("not the handshake: %s", want[0])
 	}
 	want[0] = bytes.Replace(want[0], []byte(v020), []byte(titled), 1)
+	// And get_chat_thread goes further back if it is asked to. Its answers without the new argument are the same.
+	for old, next := range map[string]string{
+		`for the last N hours. Message`: `for the last N hours, or with before_id the messages before one of them, however old. Message`,
+		`"How far back to look."},`:     `"How far back to look."},"before_id":{"type":"integer","minimum":1,"maximum":2147483647,"description":"Only messages older than the one with this id, whatever hours says. For the first page take the lowest message_id you have, or 2147483647 for the newest messages of a chat that was quiet for long. The answer has the before_id of the next page."},`,
+	} {
+		if bytes.Count(want[1], []byte(old)) != 1 {
+			t.Fatalf("not the tools: %s", want[1])
+		}
+		want[1] = bytes.Replace(want[1], []byte(old), []byte(next), 1)
+	}
 	for name, d := range withoutTokenSaver(t) {
 		s, err := NewCoreServer("0.2.0", d)
 		if err != nil {
