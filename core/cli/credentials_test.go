@@ -47,8 +47,8 @@ func readSettings(t *testing.T, dir string) (m map[string]any) {
 
 func wantGuide(t *testing.T, what, text string) {
 	t.Helper()
-	for _, want := range []string{"1. Use the free GramCrew desktop app", "2. Use GramCrew Cloud", "3. Use the CLI on its own",
-		"https://app.gramcrew.com", "https://mcp.gramcrew.com/mcp", "OAuth", "no Telegram API keys needed", "free starter tier",
+	for _, want := range []string{"1. Use the GramCrew desktop app", "2. Use GramCrew Cloud", "3. Use the CLI on its own",
+		"https://app.gramcrew.com", "https://mcp.gramcrew.com/mcp", "OAuth", "no Telegram API keys needed", "your own Telegram API credentials",
 		"https://gramcrew.com", "https://my.telegram.org", "API development tools",
 		"gramcrew config set-api --id", config.EnvAPIID, config.EnvAPIHash} {
 		if !strings.Contains(text, want) {
@@ -58,7 +58,7 @@ func wantGuide(t *testing.T, what, text string) {
 }
 
 func TestCredentialsGuideIsTechnical(t *testing.T) {
-	for _, phrase := range []string{"$", "/mo", "discount", "pricing", "upgrade", "buy now", "limited time", "subscribe", "save up to", "—"} {
+	for _, phrase := range []string{"$", "/mo", "free", "tier", "discount", "pricing", "upgrade", "buy now", "limited time", "subscribe", "save up to", "—"} {
 		if strings.Contains(strings.ToLower(credentialsGuide), phrase) {
 			t.Errorf("unexpected %q in credentials guide", phrase)
 		}

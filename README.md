@@ -8,10 +8,13 @@ It can't send messages. It can't mark anything as read. Both are blocked in code
 
 ## Local vs Cloud
 
-| Setup | Where it runs | Clients | Availability |
-|---|---|---|---|
-| **Open-Source Local** (this repo) | Self-hosted on your own computer or server, as a CLI or through the desktop app. Sessions and the message index stay on that machine. | Desktop and terminal MCP clients | While that machine is on |
-| **GramCrew Cloud** ([gramcrew.com](https://gramcrew.com)) | On GramCrew's servers, which hold the Telegram connection for you. | MCP clients on phones and the web | 24/7 |
+| Setup | Where it runs | Clients | Availability | Source code |
+|---|---|---|---|---|
+| **Command line** (this repo) | On your own computer or server. Sessions and the message index stay on that machine. | Desktop and terminal MCP clients | While that machine is on | Open source, Apache-2.0 |
+| **Desktop app** ([gramcrew.com](https://gramcrew.com)) | On your own computer. Sessions and the message index stay there. | Desktop and terminal MCP clients | While the app is running | The core is open source, the interface is not |
+| **GramCrew Cloud** ([gramcrew.com](https://gramcrew.com)) | On GramCrew's servers, which hold the Telegram connection for you. | MCP clients on phones and the web | 24/7 | Closed source |
+
+Only what is in this repository is open source: the core and the `gramcrew` command line.
 
 ## What it protects you from
 
@@ -35,17 +38,17 @@ It can't send messages. It can't mark anything as read. Both are blocked in code
 
 Choose one of three ways to connect Telegram.
 
-### Option 1: the free desktop app, nothing to register
+### Option 1: the desktop app, nothing to register
 
 Install GramCrew from [gramcrew.com](https://gramcrew.com), open it and sign in by scanning the QR code or with your phone number and the 5-digit code Telegram sends you. It brings its own app registration.
 
 If you also install the CLI below, its commands use the desktop app's connection for as long as the app is running. You can skip the credentials.
 
-### Option 2: GramCrew Cloud (no Telegram API keys needed, free starter tier)
+### Option 2: GramCrew Cloud (no Telegram API keys needed)
 
 Open [app.gramcrew.com](https://app.gramcrew.com) on your phone or the web and select chats. Connect your MCP client to `https://mcp.gramcrew.com/mcp` using OAuth. GramCrew hosts the connection. Skip the local setup below.
 
-### Option 3: the CLI on its own, with your own free credentials
+### Option 3: the CLI on its own, with your own Telegram API credentials
 
 With Node.js 18 or newer, install it from npm:
 
@@ -91,7 +94,7 @@ Can't scan a QR code? `gramcrew login --phone --alias Work` asks for your phone 
 Then add it to your AI app. For Claude Code:
 
 ```bash
-claude mcp add gramcrew -- gramcrew mcp
+claude mcp add GramCrew -- gramcrew mcp
 ```
 
 For Claude Desktop and most other clients, add this to the MCP settings:
@@ -99,7 +102,7 @@ For Claude Desktop and most other clients, add this to the MCP settings:
 ```json
 {
   "mcpServers": {
-    "gramcrew": { "command": "gramcrew", "args": ["mcp"] }
+    "GramCrew": { "command": "gramcrew", "args": ["mcp"] }
   }
 }
 ```
@@ -109,10 +112,12 @@ If the app can't find the command, use the full path to the binary. With Node.js
 ```json
 {
   "mcpServers": {
-    "gramcrew": { "command": "npx", "args": ["-y", "@gramcrew/telegram-mcp", "mcp"] }
+    "GramCrew": { "command": "npx", "args": ["-y", "@gramcrew/telegram-mcp", "mcp"] }
   }
 }
 ```
+
+If you added it as `gramcrew` before, that keeps working. To see the new name, remove the old entry first (`claude mcp remove gramcrew` in Claude Code), so it isn't there twice. Permission rules with the old name, such as `mcp__gramcrew__*`, need the new one.
 
 Clients that speak Streamable HTTP can use `gramcrew serve` instead. `gramcrew endpoint` prints the address and the access token.
 
@@ -123,9 +128,9 @@ For local use, sign in and connect chats first. Keep `gramcrew` on your PATH for
 - Claude Code from the repository root: `claude --plugin-dir .`
 - ClawHub after publication: `clawhub install gramcrew-morning-brief`
 - skills.sh: `npx skills add GramCrewHQ/telegram-mcp --skill gramcrew-morning-brief`
-- Hermes Agent: `hermes mcp add gramcrew --command gramcrew --args mcp` then `hermes skills install GramCrewHQ/telegram-mcp/skills/gramcrew-morning-brief`
+- Hermes Agent: `hermes mcp add GramCrew --command gramcrew --args mcp` then `hermes skills install GramCrewHQ/telegram-mcp/skills/gramcrew-morning-brief`
 - Gemini CLI: `gemini extensions install https://github.com/GramCrewHQ/telegram-mcp`
-- Claude Desktop after the next release: open [gramcrew-telegram-mcp.mcpb](https://github.com/GramCrewHQ/telegram-mcp/releases/latest/download/gramcrew-telegram-mcp.mcpb) and choose Install. The launcher checks the downloaded binary archive against the release SHA256SUMS.txt.
+- Claude Desktop: open [gramcrew-telegram-mcp.mcpb](https://github.com/GramCrewHQ/telegram-mcp/releases/latest/download/gramcrew-telegram-mcp.mcpb) and choose Install. The launcher checks the downloaded binary archive against the release SHA256SUMS.txt.
 
 The [four skills](https://github.com/GramCrewHQ/telegram-mcp/tree/main/skills) cover morning briefs, client actions, reply drafts and cross-chat search. Standalone skills need a GramCrew MCP connection.
 
@@ -309,8 +314,32 @@ Settings live in `~/.gramcrew/config.json`, shared with the desktop app.
 | Variable | Purpose |
 |---|---|
 | `GRAMCREW_HOME` | Data directory, instead of `~/.gramcrew`. Directories share one keychain entry for now: removing the last account of one means signing in again in the others. |
-| `GRAMCREW_KEYRING_DIR` | Keep the master key in a file in this directory (servers without a keychain) |
+| `GRAMCREW_KEYRING_DIR` | Keep the master key and the proxy password in files in this directory (servers without a keychain) |
+| `ALL_PROXY`, `HTTPS_PROXY`, `NO_PROXY` | Your [proxy](#proxy) |
 | `GRAMCREW_TELEGRAM_API_ID`, `GRAMCREW_TELEGRAM_API_HASH` | Your own Telegram app credentials from [my.telegram.org](https://my.telegram.org). Set both. They take precedence over `config.json`. |
+
+### Proxy
+
+GramCrew finds your proxy by itself. It looks at the environment variables `ALL_PROXY` and `HTTPS_PROXY` (also in lower case), then at the proxy settings of macOS, Windows or a GNOME desktop. Without any it connects directly. `gramcrew proxy` shows the proxy it has selected. Addresses in the exceptions below are still reached directly.
+
+```bash
+gramcrew proxy socks5://127.0.0.1:1080      # always use this one, also http://
+gramcrew proxy http://ann@192.0.2.1:8080    # asks for the password
+gramcrew proxy off                          # never use one
+gramcrew proxy auto                         # back to finding it
+gramcrew proxy test                         # check that Telegram answers
+```
+
+- If the proxy doesn't work, GramCrew says so. It never goes around it.
+- Connections to your own computer never use a proxy.
+- `NO_PROXY` applies to a proxy from the environment, and the exceptions of your system to the one of your system.
+- A password you type in is kept in the system keychain, or in a file in `GRAMCREW_KEYRING_DIR` if that is set, as it is in the Docker image. It is never in `config.json`. A password in `ALL_PROXY` or `HTTPS_PROXY` is read from there and not saved.
+- Quit the desktop app or `gramcrew serve` before you change it here, or change it in the desktop app.
+- Telegram's own MTProto proxies are not supported.
+- GramCrew doesn't run automatic configuration scripts (PAC). If your system uses one and names no other proxy, GramCrew connects directly and `gramcrew proxy` says so. Set the proxy yourself then.
+- These settings are for the connection to Telegram. The npm package and the Claude Desktop bundle download the binary before they apply, [without your proxy](npm/README.md#behind-a-proxy) unless you tell Node.js to use it.
+
+Apps that embed this module call `SetProxy` on their `engine.Engine`, which reconnects at once, and use `Proxy().DialContext` for their own requests.
 
 ### Filters
 
@@ -372,7 +401,7 @@ Tests never connect to Telegram.
 
 ## About GramCrew
 
-GramCrew maintains this repository, the open-source core that connects Telegram to MCP clients on your own computer. It is an independent project, not affiliated with or endorsed by Telegram, Anthropic or OpenAI.
+GramCrew maintains this repository: the open-source core and command line that connect Telegram to MCP clients on your own computer. The interface of the desktop app and GramCrew Cloud are closed source. GramCrew is an independent project, not affiliated with or endorsed by Telegram, Anthropic or OpenAI.
 
 - Website: [gramcrew.com](https://gramcrew.com)
 - Desktop app: [gramcrew.com/download](https://gramcrew.com/download)

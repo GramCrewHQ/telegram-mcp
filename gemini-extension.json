@@ -1,7 +1,7 @@
 {
   "name": "gramcrew-telegram",
   "version": "0.4.0",
-  "description": "Read connected Telegram chats and save drafts for manual review.",
+  "description": "Multi-account Telegram MCP connector that lets AI tools such as Claude and ChatGPT read the chats you pick and draft replies.",
   "contextFileName": "GEMINI.md",
   "mcpServers": {
     "GramCrew": {"command": "gramcrew", "args": ["mcp"]}

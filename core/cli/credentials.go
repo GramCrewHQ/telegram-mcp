@@ -19,16 +19,16 @@ import (
 
 const credentialsGuide = `Telegram needs an app ID to connect. Pick one of three ways:
 
-1. Use the free GramCrew desktop app (nothing to register)
+1. Use the GramCrew desktop app (nothing to register)
    Install it from https://gramcrew.com and scan the QR code to sign in.
    While it is running, gramcrew commands use its connection.
 
-2. Use GramCrew Cloud (no Telegram API keys needed, free starter tier)
+2. Use GramCrew Cloud (no Telegram API keys needed)
    Open https://app.gramcrew.com on your phone or the web. Connect your
    MCP client to https://mcp.gramcrew.com/mcp using OAuth. This runs
    separately from the local CLI.
 
-3. Use the CLI on its own, with your own free credentials
+3. Use the CLI on its own, with your own Telegram API credentials
    a. Sign in at https://my.telegram.org with your phone number.
    b. Open "API development tools" and create an app. Any name will do.
    c. Copy its api_id and api_hash, then run:

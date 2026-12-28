@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.5.0
+
+### Added
+
+- GramCrew works behind a proxy, SOCKS5 or HTTP. It finds the one in your environment (`ALL_PROXY`, now also `HTTPS_PROXY`) or in the settings of macOS, Windows or GNOME. The new command `gramcrew proxy` shows the selected proxy, changes it and tests the connection. Addresses in `NO_PROXY` or in the exceptions of your system are still reached directly. A password you type in is kept in the system keychain, or in a file in `GRAMCREW_KEYRING_DIR` if that is set. One in the environment is read from there and not saved. Telegram's own MTProto proxies are not supported, and automatic configuration scripts (PAC) are not run.
+- **If you have such a proxy and don't want GramCrew to use it**, run `gramcrew proxy off`.
+
+### Changed
+
+- A proxy that doesn't work, or a variable that makes no sense, is now an error. Before, GramCrew ignored some of these and connected directly.
+- When Telegram can't be reached at the start, the reason is shown after a few tries instead of "connecting" for ever.
+- AI apps show the connection as `GramCrew` instead of `gramcrew`. A connection you already have keeps working under its old name. The Claude Code plugin and the Gemini CLI extension take the new name when you update them, so permission rules that contain the old one, such as `mcp__plugin_gramcrew-telegram_gramcrew__*`, need to be changed.
+
+### Fixed
+
+- Removing an account on Windows could leave its message index on the computer if something was still reading it.
+
+For programs that embed the Go module: `Engine.SetProxy` saves a choice and reconnects every account. `Engine.Proxy()` has `DialContext`, `Status` and `Test`.
+
 ## 0.4.0
 
 ### Which chats are connected

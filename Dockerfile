@@ -16,7 +16,7 @@ RUN mkdir -m 700 /out/data /out/keys
 FROM gcr.io/distroless/static-debian12:nonroot
 LABEL org.opencontainers.image.source="https://github.com/GramCrewHQ/telegram-mcp" \
       org.opencontainers.image.licenses="Apache-2.0" \
-      org.opencontainers.image.description="Local-first safe multi-account Telegram MCP gateway with allowlist rules, read-receipt protection, draft-only defaults, and audit logs." \
+      org.opencontainers.image.description="Multi-account Telegram MCP connector that lets AI tools such as Claude and ChatGPT read the chats you pick and draft replies." \
       io.modelcontextprotocol.server.name="io.github.GramCrewHQ/telegram-mcp"
 COPY --from=build /out/gramcrew /usr/local/bin/gramcrew
 # Volumes take over the owner, so the unprivileged user can write to them.
