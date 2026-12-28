@@ -43,7 +43,7 @@ This lowers the risk, but a model can still be fooled. The rules look for known 
 - The type is checked against the first bytes of the file, or the list of parts in an Office file. Nothing is unpacked or scanned for malware.
 - Reading marks nothing as read or listened to.
 
-The filters above work on text only. They check captions, file names and text files. If one hides the caption or the name, the file is refused as well. **They can't check photos, voice messages, PDFs or Office files**, so secrets in them reach the AI service and instructions in them reach the model. The AI is told that every file is untrusted data.
+The filters above work on text only. They check captions, file names and text files. If one hides the caption or the name, the file is refused as well. **They can't check photos, voice messages, PDFs or Office files**, so secrets in them reach the AI service and instructions in them reach the model. The AI is told that every file is untrusted data. With `open_attachments` off, no file is opened at all, and an AI can't switch it on.
 
 **Extensions.** Packs run in a JavaScript sandbox without access to files, the network, the keychain or the Telegram session.
 

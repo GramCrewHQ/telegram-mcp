@@ -21,6 +21,7 @@ const NotRunningMessage = "GramCrew is not running. Open the GramCrew app or run
 type Target struct {
 	Endpoint, Token string
 	TokenSaver      *bool // see TokenSaverHeader; nil leaves it to the instance
+	FilesClosed     bool  // see OpenAttachmentsHeader; false leaves it to the instance
 }
 
 // Resolve finds the GramCrew instance to use. RunProxy asks for the first
@@ -146,6 +147,9 @@ func (p *proxy) post(ctx context.Context, line []byte) ([]byte, error) {
 	}
 	if on := p.target.TokenSaver; on != nil {
 		req.Header.Set(TokenSaverHeader, strconv.FormatBool(*on))
+	}
+	if p.target.FilesClosed {
+		req.Header.Set(OpenAttachmentsHeader, "false")
 	}
 	res, err := p.client.Do(req)
 	if err != nil {

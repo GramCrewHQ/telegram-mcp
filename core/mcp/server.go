@@ -523,6 +523,9 @@ func (s *Server) HTTPHandler(token string) http.Handler {
 			return
 		}
 		chosen, err := choosing(r.Context(), r.Header.Get(TokenSaverHeader))
+		if err == nil {
+			chosen, err = closing(chosen, r.Header.Get(OpenAttachmentsHeader))
+		}
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return

@@ -68,6 +68,8 @@ What the AI gets to see (for mcp and serve, all on by default):
   --filter-secrets=false         Show passwords, API keys and other secrets in messages
   --filter-unsafe-content=false  Show messages that look like shell commands or prompt
                                  injection, with a warning, instead of hiding them
+  --open-attachments=false       Don't let the AI open photos and files. The filters only
+                                 check text
   --token-saver=false            Return messages and chats in the longer tagged and JSON
                                  form, for scripts that read it
 
@@ -679,12 +681,14 @@ func readLine(ctx context.Context, needed func() bool) (string, error) {
 
 // overrides are the settings that mcp and serve take as options.
 type overrides struct {
-	filters    config.FilterOverrides
-	tokenSaver *bool
+	filters         config.FilterOverrides
+	openAttachments *bool
+	tokenSaver      *bool
 }
 
 func (o overrides) apply(cfg *config.Config) {
 	cfg.OverrideFilters(o.filters)
+	cfg.OverrideOpenAttachments(o.openAttachments)
 	cfg.OverrideTokenSaver(o.tokenSaver)
 }
 
@@ -692,9 +696,11 @@ func (o overrides) apply(cfg *config.Config) {
 func servingFlags(args []string) (o overrides, err error) {
 	var rest []string
 	for _, arg := range args {
-		if name, _, _ := strings.Cut(arg, "="); name != "--token-saver" {
+		name, _, _ := strings.Cut(arg, "=")
+		to := map[string]**bool{"--open-attachments": &o.openAttachments, "--token-saver": &o.tokenSaver}[name]
+		if to == nil {
 			rest = append(rest, arg)
-		} else if err := setSwitch(&o.tokenSaver, arg); err != nil {
+		} else if err := setSwitch(to, arg); err != nil {
 			return overrides{}, err
 		}
 	}
@@ -710,7 +716,7 @@ func setSwitch(to **bool, arg string) error {
 		on, err = true, nil
 	}
 	if to == nil || *to != nil || err != nil {
-		return fmt.Errorf("unexpected %q; the options are --filter-secrets=true|false, --filter-unsafe-content=true|false and --token-saver=true|false", arg)
+		return fmt.Errorf("unexpected %q; the options are --filter-secrets=true|false, --filter-unsafe-content=true|false, --open-attachments=true|false and --token-saver=true|false", arg)
 	}
 	*to = &on
 	return nil

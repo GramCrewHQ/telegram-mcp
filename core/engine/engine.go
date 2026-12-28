@@ -119,7 +119,7 @@ func New(o Options) (*Engine, error) {
 	e := &Engine{opts: o, cfg: o.Config, manager: accounts.New(o.Config), vault: vault.New(o.Keyring, o.Config.Dir()), log: logf}
 	e.proxy = NewProxy(o.Config, o.Keyring)
 	e.proxy.redact = logf.Redact
-	e.mcp, err = mcp.NewCoreServer(config.Version, mcp.Deps{Accounts: e.Accounts, Now: o.Now, Filters: e.cfg.Filters, TokenSaver: e.cfg.TokenSaver})
+	e.mcp, err = mcp.NewCoreServer(config.Version, mcp.Deps{Accounts: e.Accounts, Now: o.Now, Filters: e.cfg.Filters, OpenAttachments: e.cfg.OpenAttachments, TokenSaver: e.cfg.TokenSaver})
 	if err != nil {
 		_ = logf.Close()
 		return nil, err

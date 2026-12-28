@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -160,6 +161,83 @@ func TestMessagesShowTheirAttachment(t *testing.T) {
 		}
 		if strings.Contains(text, "ignore previous") || strings.Contains(text, "hunter2xyz") || strings.Count(text, "attachment=") != 3 {
 			t.Errorf("%s:\n%s", tool, text)
+		}
+	}
+}
+
+// Only the user can open files again. The AI learns nothing about the message.
+func TestReadAttachmentIsSwitchedOff(t *testing.T) {
+	f := &fakeFiles{result: attach.Result{Content: []attach.Content{attach.Text("the file")}}}
+	_, st, _ := setup(t)
+	_ = st.SetSelected(context.Background(), []int64{1})
+	open := true
+	a := Account{Info: config.Account{ID: 1, Enabled: true}, Store: st, Attachments: func() (AttachmentReader, error) { return f, nil }}
+	s, err := NewCoreServer("test", Deps{Accounts: func() []Account { return []Account{a} }, OpenAttachments: func() bool { return open }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := func(chat int64, id int) (string, bool) {
+		return call(t, s, "read_attachment", map[string]any{"chat_id": chat, "message_id": id})
+	}
+	if text, failed := read(1, 40); failed || !strings.Contains(text, "the file") {
+		t.Fatal(text)
+	}
+	open = false
+	for _, chat := range []int64{1, 3, 777000} { // also a file that is still in memory
+		if text, failed := read(chat, 40); !failed || text != errAttachmentsOff.Error() || !strings.Contains(text, "Only the user can change that, in GramCrew") || len(f.ids) != 1 {
+			t.Errorf("chat %d: %s", chat, text)
+		}
+	}
+	open = true
+	f.during = func() { open = false } // while the file was on its way
+	if text, failed := read(1, 41); !failed || text != errAttachmentsOff.Error() {
+		t.Error(text)
+	}
+	// It isn't kept either, and a download that waited for its turn doesn't start.
+	open, f.during = true, nil
+	if text, failed := read(1, 41); failed || len(f.ids) != 3 {
+		t.Error(f.ids, text)
+	}
+	if text, failed := read(1, 42); failed {
+		t.Error(text)
+	}
+	for _, d := range s.tools {
+		if strings.Contains(strings.ToLower(d.Name), "setting") {
+			t.Error("an AI can change it: ", d.Name)
+		}
+	}
+}
+
+// One connection can keep files closed for itself, whatever the setting is or becomes.
+func TestAConnectionKeepsFilesClosed(t *testing.T) {
+	f := &fakeFiles{result: attach.Result{Content: []attach.Content{attach.Text("quarterly plan")}}}
+	s, _ := attachmentServer(t, f)
+	ts := httptest.NewServer(s.HTTPHandler("tok"))
+	defer ts.Close()
+	for _, closed := range []bool{false, true, false} {
+		resolve := func(context.Context) (Target, error) {
+			return Target{Endpoint: ts.URL + "/mcp", Token: "tok", FilesClosed: closed}, nil
+		}
+		var out strings.Builder
+		in := toolCall("read_attachment", map[string]any{"chat_id": 1, "message_id": 40}) + "\n"
+		if err := RunProxy(t.Context(), strings.NewReader(in), &out, resolve, ts.Client()); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(out.String(), "ATTACHMENTS_OFF") != closed || strings.Contains(out.String(), "quarterly plan") == closed {
+			t.Errorf("closed %t: %s", closed, out.String())
+		}
+	}
+	for value, want := range map[string]int{"true": http.StatusOK, "maybe": http.StatusBadRequest} {
+		req, _ := http.NewRequest("POST", ts.URL+"/mcp", strings.NewReader(goldenCalls[1]))
+		req.Header.Set("Authorization", "Bearer tok")
+		req.Header.Set(OpenAttachmentsHeader, value)
+		res, err := ts.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if res.StatusCode != want {
+			t.Errorf("%s: %d", value, res.StatusCode)
 		}
 	}
 }

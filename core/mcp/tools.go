@@ -36,6 +36,9 @@ type Deps struct {
 	// Filters is asked on every call, so a changed setting applies at once.
 	// nil means safety.DefaultFilters.
 	Filters func() safety.Filters
+	// OpenAttachments is asked on every call of read_attachment: whether the user
+	// lets an AI open photos and files. nil means yes.
+	OpenAttachments func() bool
 	// TokenSaver is asked on every request, too: whether AI clients get short
 	// text (see compact.go). nil means no. CallTool never returns it.
 	TokenSaver func() bool
@@ -80,6 +83,9 @@ func NewCoreServer(version string, d Deps) (*Server, error) {
 	}
 	if d.Filters == nil {
 		d.Filters = safety.DefaultFilters
+	}
+	if d.OpenAttachments == nil {
+		d.OpenAttachments = func() bool { return true }
 	}
 	defs, err := CoreToolDefs()
 	if err != nil {
@@ -475,6 +481,31 @@ func DeepLink(c store.Chat) string {
 	}
 }
 
+var errAttachmentsOff = errors.New("ATTACHMENTS_OFF: The user does not let an AI open photos and files. Only the user can change that, in GramCrew. Don't try again. Tell the user, and never guess what the file contains.")
+
+// OpenAttachmentsHeader lets a client keep photos and files closed for its own
+// requests with "false", whatever the setting is or becomes. "true" changes nothing.
+const OpenAttachmentsHeader = "Gramcrew-Open-Attachments"
+
+type closedKey struct{}
+
+// closing adds that choice to the context of a request.
+func closing(ctx context.Context, header string) (context.Context, error) {
+	if header == "" {
+		return ctx, nil
+	}
+	on, err := strconv.ParseBool(header)
+	if err != nil {
+		return ctx, fmt.Errorf("%s must be true or false", OpenAttachmentsHeader)
+	}
+	return context.WithValue(ctx, closedKey{}, !on), nil
+}
+
+func (t tools) opensFiles(ctx context.Context) bool {
+	closed, _ := ctx.Value(closedKey{}).(bool)
+	return !closed && t.d.OpenAttachments()
+}
+
 func (t tools) readAttachment(ctx context.Context, args json.RawMessage) ([]attach.Content, error) {
 	ctx, cancel := context.WithTimeout(ctx, t.live.fileTimeout)
 	defer cancel()
@@ -485,6 +516,10 @@ func (t tools) readAttachment(ctx context.Context, args json.RawMessage) ([]atta
 	}
 	if err := decode(args, &a); err != nil {
 		return nil, err
+	}
+	// Before anything about the chat, so that the answer says nothing about it.
+	if !t.opensFiles(ctx) {
+		return nil, errAttachmentsOff
 	}
 	if a.ChatID == 0 || a.MessageID <= 0 {
 		return nil, errors.New("chat_id and message_id are required (see the attributes of the message)")
@@ -508,9 +543,18 @@ func (t tools) readAttachment(ctx context.Context, args json.RawMessage) ([]atta
 	filters := t.d.Filters()
 	o := attach.Options{Client: attach.ClientOf(clientName(ctx)), Filters: filters}
 	content, err := t.live.file(ctx, fileKey{acct.Info.ID, c.ID, a.MessageID, o}, func() ([]attach.Content, error) {
+		if !t.opensFiles(ctx) { // it may have waited for its turn
+			return nil, errAttachmentsOff
+		}
 		r, err := files.ReadAttachment(ctx, c, a.MessageID, o)
+		if err == nil && !t.opensFiles(ctx) { // nothing of it is kept
+			return nil, errAttachmentsOff
+		}
 		return r.Content, err
 	})
+	if errors.Is(err, errAttachmentsOff) {
+		return nil, err
+	}
 	if err != nil {
 		var refused *attach.Error
 		if errors.As(err, &refused) {
@@ -521,7 +565,10 @@ func (t tools) readAttachment(ctx context.Context, args json.RawMessage) ([]atta
 		}
 		return nil, fmt.Errorf("could not read the attachment: %s", filters.Apply(err.Error()).Text)
 	}
-	// A download takes a while. The user may have disconnected the chat meanwhile.
+	// A download takes a while. The user may have changed their mind meanwhile.
+	if !t.opensFiles(ctx) {
+		return nil, errAttachmentsOff
+	}
 	if _, err := acct.Store.SelectedChat(ctx, c.ID); err != nil {
 		return nil, err
 	}

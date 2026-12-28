@@ -122,8 +122,8 @@ func (h *host) resolve(ctx context.Context) (mcp.Target, error) {
 		if found == nil {
 			st, err := d.Status(ctx)
 			if err == nil {
-				err = h.check(cfg, form, st.Filters, st.TokenSaver)
-			} else if cfg.ForcedFilters() == (config.FilterOverrides{}) && (form == nil || !*form) {
+				err = h.check(cfg, form, st)
+			} else if cfg.ForcedFilters() == (config.FilterOverrides{}) && cfg.ForcedOpenAttachments() == nil && cfg.OpenAttachments() && (form == nil || !*form) {
 				// Nothing was asked for that could be ignored.
 				if h.warn != nil && cfg.Filters() != (safety.Filters{}) {
 					h.warn(errUnknownFilters)
@@ -134,7 +134,9 @@ func (h *host) resolve(ctx context.Context) (mcp.Target, error) {
 				return mcp.Target{}, err
 			}
 			url, token := d.MCP()
-			return mcp.Target{Endpoint: url, Token: token, TokenSaver: form}, nil
+			// If this command keeps files closed, they stay closed for it, whatever is changed there later.
+			forced := cfg.ForcedOpenAttachments()
+			return mcp.Target{Endpoint: url, Token: token, TokenSaver: form, FilesClosed: forced != nil && !*forced}, nil
 		}
 		// daemon.json is only a hint. The lock decides whether this process
 		// may open Telegram: with a free lock, a damaged file is a leftover
@@ -144,7 +146,7 @@ func (h *host) resolve(ctx context.Context) (mcp.Target, error) {
 			continue
 		case errors.Is(err, mcp.ErrPortInUse):
 			// An app version without daemon.json; it takes the MCP token.
-			if err := h.check(cfg, form, nil, nil); err != nil {
+			if err := h.check(cfg, form, daemon.Status{}); err != nil {
 				return mcp.Target{}, err
 			}
 			return mcp.Target{Endpoint: mcp.Endpoint(cfg.MCPPort()), Token: cfg.MCPToken()}, nil
@@ -168,20 +170,41 @@ var (
 	errOtherFilters = errors.New("the running GramCrew instance uses other filter settings than this command was given. Change them there, or quit it first (the desktop app or `gramcrew serve`)")
 	// errNoFilters: the settings are the defaults or from config.json. The
 	// instance keeps working as it always did, but the user has to know.
-	errNoFilters      = errors.New("the running GramCrew instance is too old to hide secrets and unsafe messages from the AI. Update it, or quit it so that this version takes over (the desktop app or `gramcrew serve`)")
+	errNoFilters = errors.New("the running GramCrew instance is too old to hide secrets and unsafe messages from the AI. Update it, or quit it so that this version takes over (the desktop app or `gramcrew serve`)")
+	// The same for photos and files.
+	errOtherAttachments = errors.New("the running GramCrew instance doesn't let an AI open photos and files. Change that there, or quit it first (the desktop app or `gramcrew serve`)")
+	errNoAttachments    = errors.New("the running GramCrew instance is too old to keep photos and files closed to the AI. Update it, or quit it so that this version takes over (the desktop app or `gramcrew serve`)")
+
 	errUnknownFilters = errors.New("the running GramCrew instance did not say whether it hides secrets and unsafe messages from the AI. If this keeps happening, restart it")
 )
 
 var errNoTokenSaver = errors.New("the running GramCrew instance is too old for the token saver. Update it, or quit it so that this version takes over (the desktop app or `gramcrew serve`)")
 
 // check compares what the running instance reports with the settings of this
-// process. tokenSaver is nil if it is too old to have one, and then always
-// gives the long form. form is what this command asks for.
-func (h *host) check(cfg *config.Config, form *bool, filters *safety.Filters, tokenSaver *bool) error {
-	if form != nil && *form && tokenSaver == nil {
+// process. A setting is nil in st if the instance is too old to have it. Without a
+// token saver it always gives the long form. form is what this command asks for.
+func (h *host) check(cfg *config.Config, form *bool, st daemon.Status) error {
+	if form != nil && *form && st.TokenSaver == nil {
 		return errNoTokenSaver
 	}
-	return h.checkFilters(cfg, filters)
+	if err := checkAttachments(cfg, st.OpenAttachments); err != nil {
+		return err
+	}
+	return h.checkFilters(cfg, st.Filters)
+}
+
+// checkAttachments refuses an instance that is too old for the setting (nil) if
+// files have to stay closed: it opens them. That is always a choice of the user, so a
+// warning isn't enough. A newer one can also keep them closed for one connection.
+func checkAttachments(cfg *config.Config, running *bool) error {
+	forced := cfg.ForcedOpenAttachments()
+	switch {
+	case running == nil && !cfg.OpenAttachments():
+		return errNoAttachments
+	case running != nil && !*running && forced != nil && *forced:
+		return errOtherAttachments
+	}
+	return nil
 }
 
 // checkFilters compares the filters of the running instance (nil: it has

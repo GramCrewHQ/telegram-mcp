@@ -99,6 +99,9 @@ func (b backend) Filters() safety.Filters { return b.e.cfg.Filters() }
 // TokenSaver implements daemon.TokenSaverReporter.
 func (b backend) TokenSaver() bool { return b.e.cfg.TokenSaver() }
 
+// OpenAttachments implements daemon.AttachmentReporter.
+func (b backend) OpenAttachments() bool { return b.e.cfg.OpenAttachments() }
+
 func (b backend) Activity() []mcp.Activity { return b.e.mcp.Activity().List() }
 
 // open pins one account's index until release is called.

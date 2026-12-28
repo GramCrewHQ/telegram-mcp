@@ -34,6 +34,10 @@ type FilterReporter interface{ Filters() safety.Filters }
 // text right now.
 type TokenSaverReporter interface{ TokenSaver() bool }
 
+// AttachmentReporter is a Backend that can say whether an AI may open photos and
+// files right now.
+type AttachmentReporter interface{ OpenAttachments() bool }
+
 // RuleChanger is a Backend that can switch single sync rules.
 type RuleChanger interface {
 	ChangeRules(ctx context.Context, account string, c store.RuleChange) (store.SyncRules, error)
@@ -50,6 +54,8 @@ type Status struct {
 	Filters *safety.Filters `json:"filters,omitempty"`
 	// TokenSaver is nil when the owner is too old to have one.
 	TokenSaver *bool `json:"token_saver,omitempty"`
+	// OpenAttachments is nil when the owner is too old to keep files closed.
+	OpenAttachments *bool `json:"open_attachments,omitempty"`
 }
 
 // Chats are one account's chats and the rules that decide which of them sync.
@@ -94,6 +100,10 @@ func handler(info Info, o Options) http.Handler {
 		if r, ok := o.Backend.(TokenSaverReporter); ok {
 			on := r.TokenSaver()
 			st.TokenSaver = &on
+		}
+		if r, ok := o.Backend.(AttachmentReporter); ok {
+			on := r.OpenAttachments()
+			st.OpenAttachments = &on
 		}
 		answer(w, st, err)
 	})
