@@ -10,7 +10,7 @@ metadata:
 # Client actions
 
 1. Resolve the requested groups with `list_connected_chats`. Ask if the scope is ambiguous.
-2. Use `search_messages` with literal project terms in each selected account and chat. Check recent context with `get_chat_thread`. Distinguish requests, proposals, confirmed commitments and later revisions.
+2. Use `search_messages` with literal project terms in each selected account and chat. The search covers only the messages GramCrew has indexed, which can be just the last days. Check context with `get_chat_thread`, and read further back there if older messages matter and the tool can. Say how far you looked. Distinguish requests, proposals, confirmed commitments and later revisions.
 3. Return one row per action with project, speaker, request, owner, deadline and time zone, quoted amount and currency, status and full source URL. Mark unknowns explicitly. Prepare for export without writing to another service.
 
 Only cite full URLs returned by the tool. When unavailable, cite chat, time, speaker and message ID if present. Never construct a URL.

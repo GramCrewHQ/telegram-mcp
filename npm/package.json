@@ -1,6 +1,6 @@
 {
   "name": "@gramcrew/telegram-mcp",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Multi-account Telegram MCP connector that lets AI tools such as Claude and ChatGPT read the chats you pick and draft replies.",
   "mcpName": "io.github.GramCrewHQ/telegram-mcp",
   "keywords": ["mcp", "mcp-server", "model-context-protocol", "telegram"],

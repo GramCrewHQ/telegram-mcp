@@ -1,16 +1,17 @@
 # Changelog
 
-## Unreleased
+## 0.6.0
 
 ### Added
 
-- The daily brief begins with [who waits for your answer](README.md#who-waits-for-your-answer): messages in groups that mention you or reply to you, and private chats where the other person wrote last. It says which chats it couldn't check completely. The long form (`--token-saver=false`) is as before.
-- An AI can read further back than the last days: `get_chat_thread` with `before_id` returns the messages before that one, from the index or from Telegram. [They are not saved and not marked as read.](README.md#how-far-back-messages-go)
-- [A switch for photos and files](README.md#photos-and-files). With `--open-attachments=false`, `GRAMCREW_OPEN_ATTACHMENTS=false` or `"open_attachments": false` in `config.json`, no AI can open them. It is on by default.
+- The daily brief begins with [who waits for your answer](README.md#who-waits-for-your-answer): messages in groups that mention you or reply to you, and private chats where the other person wrote last. It goes by who wrote to whom and not by the words, so it can miss messages and list some that need no answer. It says which chats it couldn't check completely. The long form (`--token-saver=false`) is as before.
+- An AI can read further back than the last days: `get_chat_thread` with `before_id` returns the messages before that one, from the index or from Telegram, at most 30 pages a minute from Telegram for each account. [They are not saved and not marked as read](README.md#how-far-back-messages-go), so `search_messages` still doesn't find them.
+- [A switch for photos and files](README.md#photos-and-files). With `--open-attachments=false`, `GRAMCREW_OPEN_ATTACHMENTS=false` or `"open_attachments": false` in `config.json`, no AI can open them. It is on by default, so nothing changes until you switch it off.
 
 ### Changed
 
 - After the update, GramCrew reads the last days of your chats once more, in the background and at the usual pace, to find out who mentioned you. Nothing in the index is lost, and what isn't known yet is said in the brief.
+- If you go back to 0.5.0, it opens the same data. **The switch for photos and files doesn't work in 0.5.0 or older:** they ignore `open_attachments` and `GRAMCREW_OPEN_ATTACHMENTS` without a warning, so an AI can open files again. 0.5.0 doesn't start with the option `--open-attachments=false`, because it doesn't know it. The setting stays in `config.json` and works again when you return to 0.6.0.
 
 ### Fixed
 

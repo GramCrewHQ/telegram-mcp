@@ -9,8 +9,8 @@ metadata:
 
 # Cross-chat search
 
-1. Use `list_accounts` to identify in-scope accounts. Search each with `search_messages` using literal terms and the account identifier. Only include connected chats within the requested scope.
-2. Use `get_chat_thread` with the same account and chat ID when recent context can clarify a result. Separate proposed decisions from final ones and flag conflicting evidence.
+1. Use `list_accounts` to identify in-scope accounts. Search each with `search_messages` using literal terms and the account identifier. Only include connected chats within the requested scope. The search covers only the messages GramCrew has indexed, which can be just the last days.
+2. Use `get_chat_thread` with the same account and chat ID when context can clarify a result. For something older than the search covers, read further back in the most likely chat if the tool can, and say how far you looked. Separate proposed decisions from final ones and flag conflicting evidence.
 3. Sort newest first. Include time, group name, account identifier, speaker, conclusion and full source URL. Flag missing URLs and result limits. Never invent links.
 
 Only cite full URLs returned by the tool. When unavailable, cite chat, time, speaker and message ID if present. Never construct a URL.

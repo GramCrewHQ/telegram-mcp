@@ -185,8 +185,6 @@ Telegram limits accounts that ask for too much at once, so GramCrew doesn't fetc
 
 The AI is told when a chat it reads or searches belongs to the last kind, and `gramcrew chats` marks it with `new messages only`.
 
-*Not in 0.5.0 yet. It comes with the next release.*
-
 An AI can read further back in a connected chat, page by page and as far as you can in Telegram: `get_chat_thread` with `before_id` returns the messages before that one.
 
 - Pages that the index surely has completely come from there. The others are fetched from Telegram, with one request each. They aren't marked as read.
@@ -249,8 +247,6 @@ file name: quote-a.pdf
 The filters run before the text is written, so both forms hide the same.
 
 #### Who waits for your answer
-
-*Not in 0.5.0 yet. It comes with the next release.*
 
 The daily brief begins with the messages that seem to wait for you, before the chats themselves:
 
@@ -412,8 +408,6 @@ The settings of the running instance apply to every AI app that uses it. If you 
 Apps that embed this module call `SetFilters` on their `config.Config`, which saves the choice and applies it to the next tool call. To filter text from another source the same way, use `safety.DefaultFilters().Apply(text)` from [`core/safety`](core/safety/filter.go).
 
 ### Photos and files
-
-*Not in 0.5.0 yet. It comes with the next release.*
 
 The filters check text only, so there is a switch for the rest: whether an AI may [open photos and files](#files) at all. It is on by default. With it off, `read_attachment` downloads nothing and tells the AI that only you can change that. Message lists still say that there is a file. There are three ways to switch it off, and as with the filters the first one set wins:
 
