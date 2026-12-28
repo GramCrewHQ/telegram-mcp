@@ -252,8 +252,22 @@ func open(path, schema string) (*Store, error) {
 	return &Store{db: db}, nil
 }
 
-// Close closes the database.
-func (s *Store) Close() error { return s.db.Close() }
+// closeWait bounds how long Close waits for somebody who still reads.
+const closeWait = 10 * time.Second
+
+// Close closes the database and its file. sql.DB.Close leaves a connection that
+// is in use open, and Windows doesn't delete an open file: so take the only
+// connection first.
+func (s *Store) Close() error {
+	ctx, cancel := context.WithTimeout(context.Background(), closeWait)
+	defer cancel()
+	last, busy := s.db.Conn(ctx)
+	err := s.db.Close()
+	if busy == nil {
+		_ = last.Close() // now this closes the file
+	}
+	return err
+}
 
 func validKind(k string) bool {
 	return k == KindUser || k == KindGroup || k == KindChannel || k == KindOther
