@@ -79,7 +79,7 @@ func TestOldIndexLearnsAboutAttachments(t *testing.T) {
 		}
 		again := old
 		again.Attachment = &attach.Info{Kind: attach.KindPhoto}
-		if _, err := s.SaveHistory(ctx, 0, alice, 0, []Message{again}, id); err != nil {
+		if _, err := s.SaveHistory(ctx, 0, alice, 0, Part{Messages: []Message{again}, Top: id}); err != nil {
 			t.Fatal(err)
 		}
 		// A second copy without the info takes nothing away, and once is enough.

@@ -34,7 +34,7 @@ func (a *topAPI) Dialogs(ctx context.Context, max int) (store.ChatList, error) {
 	return store.ChatList{Chats: out}, nil
 }
 
-func (a *topAPI) History(ctx context.Context, c store.Chat, minID int, since time.Time, max int) ([]store.Message, int, error) {
+func (a *topAPI) History(ctx context.Context, c store.Chat, minID, before int, since time.Time, max int) (store.Part, error) {
 	a.asked = append(a.asked, c.ID)
 	if a.during != nil {
 		a.during()
@@ -48,9 +48,9 @@ func (a *topAPI) History(ctx context.Context, c store.Chat, minID int, since tim
 		out = append(out, store.Message{ChatID: c.ID, ID: id, Date: since.Add(time.Hour), Text: fmt.Sprint("message ", id)})
 	}
 	if len(out) == 0 {
-		return nil, 0, nil
+		return store.Part{}, nil
 	}
-	return out, top, nil
+	return store.Part{Messages: out, Top: top}, nil
 }
 
 var fourKinds = map[int64]string{

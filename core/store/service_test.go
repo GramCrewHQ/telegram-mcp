@@ -44,7 +44,7 @@ func noService(t *testing.T, s *Store) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.SaveHistory(ctx, 0, service, 0, []Message{{ChatID: service, ID: 2, Text: "Login code: 23456", Date: time.Unix(100, 0)}}, 2); err != nil {
+	if _, err := s.SaveHistory(ctx, 0, service, 0, Part{Messages: []Message{{ChatID: service, ID: 2, Text: "Login code: 23456", Date: time.Unix(100, 0)}}, Top: 2}); err != nil {
 		t.Fatal(err)
 	}
 	for name, list := range map[string]func(context.Context) ([]Chat, error){"ListChats": s.ListChats, "SelectedChats": s.SelectedChats} {

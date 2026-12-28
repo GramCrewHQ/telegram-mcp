@@ -252,6 +252,20 @@ func (r *Runner) Gateway() (*Gateway, error) {
 	return r.gw, nil
 }
 
+// Before is Gateway.Before. A chat that the account turns out not to be in is
+// removed at once: the next request could find it in the index.
+func (r *Runner) Before(ctx context.Context, c store.Chat, before, limit int) (store.Page, error) {
+	gw, err := r.Gateway()
+	if err != nil {
+		return store.Page{}, err
+	}
+	page, err := gw.Before(ctx, c, before, limit)
+	if errors.Is(err, ErrNotInChat) {
+		err = errors.Join(err, r.forget(context.WithoutCancel(ctx), c.ID))
+	}
+	return page, err
+}
+
 // Syncer returns the sync engine once logged in.
 func (r *Runner) Syncer() (*Syncer, error) {
 	r.mu.Lock()

@@ -102,7 +102,7 @@ func (w *world) Invoke(ctx context.Context, in bin.Encoder, out bin.Decoder) err
 		}
 		res := &tg.MessagesMessages{Users: w.users}
 		for _, m := range w.history[id] {
-			if m.GetID() > r.MinID {
+			if m.GetID() > r.MinID && (r.OffsetID == 0 || m.GetID() < r.OffsetID) {
 				res.Messages = append(res.Messages, m)
 			}
 		}
@@ -782,7 +782,7 @@ func TestHistoryRequestsAreBounded(t *testing.T) {
 			return respond(res, out)
 		}}
 		chat := store.Chat{ID: MarkChannel(6), Kind: store.KindChannel}
-		if _, _, err := NewGateway(tg.NewClient(Chain(net, Guard()))).History(context.Background(), chat, 0, time.Unix(0, 0), c.limit); err != nil || calls != c.want {
+		if _, err := NewGateway(tg.NewClient(Chain(net, Guard()))).History(context.Background(), chat, 0, 0, time.Unix(0, 0), c.limit); err != nil || calls != c.want {
 			t.Errorf("%s: %d requests, want %d (%v)", name, calls, c.want, err)
 		}
 	}

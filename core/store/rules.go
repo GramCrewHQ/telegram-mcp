@@ -156,6 +156,7 @@ func (s *Store) SyncRules(ctx context.Context) (SyncRules, error) {
 }
 
 type querier interface {
+	QueryContext(ctx context.Context, q string, args ...any) (*sql.Rows, error)
 	QueryRowContext(ctx context.Context, q string, args ...any) *sql.Row
 }
 

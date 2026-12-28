@@ -16,6 +16,7 @@ import (
 	"github.com/GramCrewHQ/telegram-mcp/core/config"
 	"github.com/GramCrewHQ/telegram-mcp/core/safety"
 	"github.com/GramCrewHQ/telegram-mcp/core/store"
+	"github.com/GramCrewHQ/telegram-mcp/core/waiting"
 )
 
 type sample struct {
@@ -54,7 +55,7 @@ func samples(t *testing.T) map[string]sample {
 			default:
 				date = date.Add(25 * time.Second)
 			}
-			msg := store.Message{ChatID: s.chat, ID: 101 + i, SenderID: int64(crc32.ChecksumIEEE([]byte(m[0]))), SenderName: m[0], Date: date, Text: m[1]}
+			msg := store.Message{ChatID: s.chat, ID: 101 + i, SenderID: int64(crc32.ChecksumIEEE([]byte(m[0]))), SenderName: m[0], Date: date, Text: m[1], Waiting: &waiting.Message{}}
 			if m[0] == "me" {
 				msg.SenderID, msg.SenderName, msg.Outgoing = 0, "Me", true
 			}
@@ -110,7 +111,8 @@ func TestCompactTextIsShorter(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, name := range names {
-		if _, err := st.InsertMessages(t.Context(), all[name].messages); err != nil {
+		msgs := all[name].messages
+		if _, err := st.SaveHistory(t.Context(), 0, msgs[0].ChatID, 0, store.Part{Messages: msgs, Top: msgs[len(msgs)-1].ID}); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"slices"
 )
@@ -145,6 +146,9 @@ const channelIDs = -1_000_000_000_000
 
 func isSupergroup(id int64) bool { return id <= channelIDs }
 
+// IsSupergroup reports whether a chat may have been a group with another ID.
+func (c Chat) IsSupergroup() bool { return c.Kind == KindGroup && isSupergroup(c.ID) }
+
 // IsBasicGroup reports whether id is that of a group that is no supergroup.
 func IsBasicGroup(id int64) bool { return id < 0 && !isSupergroup(id) }
 
@@ -204,6 +208,46 @@ func (s *Store) MoveGroups(ctx context.Context, moved map[int64]int64) error {
 		return err
 	}
 	return tx.Commit()
+}
+
+// AddOrigin records which group a supergroup was, and makes that group a chat of
+// its own that is readable if the supergroup is. Without it there is nowhere to
+// read the messages from before the upgrade if the chat list never had the group. It
+// returns ErrNotFound if the supergroup is not connected any more.
+func (s *Store) AddOrigin(ctx context.Context, group int64, supergroup Chat) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	// First of all a write, so that nobody can disconnect it from here on.
+	if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO chats(id, kind, bot, title) VALUES (?, ?, 0, ?)`, group, KindGroup, supergroup.Title); err != nil {
+		return err
+	}
+	var connected bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM chats WHERE id = ? AND `+syncedSQL+`)`, supergroup.ID).Scan(&connected); err != nil {
+		return err
+	}
+	if !connected {
+		return ErrNotFound
+	}
+	if err := moveGroups(ctx, tx, map[int64]int64{group: supergroup.ID}); err != nil {
+		return err
+	}
+	if err := applyRules(ctx, tx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// Origin returns the group that a supergroup was, 0 if none is known.
+func (s *Store) Origin(ctx context.Context, supergroup int64) (int64, error) {
+	var id int64
+	err := s.db.QueryRowContext(ctx, `SELECT old_id FROM moved_groups WHERE new_id = ?`, supergroup).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	return id, err
 }
 
 // moveGroups hands a choice on once: later the user may change it. If there is

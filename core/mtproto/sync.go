@@ -23,7 +23,7 @@ type API interface {
 	Dialogs(ctx context.Context, limit int) (store.ChatList, error)
 	Lookup(ctx context.Context, chats []store.Chat) (Found, error)
 	Origins(ctx context.Context, chats []store.Chat) (moved map[int64]int64, open []int64, err error)
-	History(ctx context.Context, c store.Chat, minID int, since time.Time, max int) ([]store.Message, int, error)
+	History(ctx context.Context, c store.Chat, minID, before int, since time.Time, max int) (store.Part, error)
 	State(ctx context.Context) (UpdState, error)
 	Difference(ctx context.Context, st UpdState) ([]store.Message, UpdState, error)
 }
@@ -75,8 +75,8 @@ const (
 	// checkEvery is how often a group that is not among the recent chats is
 	// looked up: the user may have left it.
 	checkEvery = time.Hour
-	// maxPosts is the cap per round for a channel that a rule matched: they
-	// post a lot, and nobody chose this one.
+	// maxPosts is the cap for a channel that a rule matched, until it is up to date:
+	// they post a lot, and nobody chose this one.
 	maxPosts = 200
 )
 
@@ -374,7 +374,7 @@ func (s *Syncer) SyncSelected(ctx context.Context) (int, error) {
 		return 0, err
 	}
 	chats := store.BackfillPlan(selected)
-	total := 0
+	total, failed := 0, error(nil)
 	since := s.Now().Add(-look)
 	progress := func(done int) {
 		if s.Progress != nil {
@@ -401,6 +401,11 @@ func (s *Syncer) SyncSelected(ctx context.Context) (int, error) {
 			progress(i + 1)
 			continue
 		}
+		// Deleted messages can use up the requests of a round. Then it goes on here.
+		scan, err := s.Store.Scan(ctx, c.ID)
+		if err != nil {
+			return total, err
+		}
 		s.mu.Lock()
 		undecided := s.undecided[c.ID]
 		s.mu.Unlock()
@@ -410,9 +415,9 @@ func (s *Syncer) SyncSelected(ctx context.Context) (int, error) {
 		}
 		limit := s.MaxPerChat
 		if c.Kind == store.KindChannel && c.SyncSource == store.SourceAuto {
-			limit = min(limit, maxPosts)
+			limit = max(1, min(limit, maxPosts)-scan.Posts)
 		}
-		msgs, top, err := s.API.History(ctx, c, cursor, since, limit)
+		part, err := s.API.History(ctx, c, cursor, scan.Before, since, limit)
 		if notInChat(err) {
 			// One such chat must not keep the others from being read. If
 			// Telegram doesn't say that the user is out, the next chat lists tell.
@@ -425,26 +430,33 @@ func (s *Syncer) SyncSelected(ctx context.Context) (int, error) {
 			progress(i + 1)
 			continue
 		}
+		if errors.Is(err, errNoProgress) { // the others go on, too
+			failed = errors.Join(failed, fmt.Errorf("sync %d: %w", c.ID, err))
+			progress(i + 1)
+			continue
+		}
 		if err != nil {
 			return total, fmt.Errorf("sync %d: %w", c.ID, err)
 		}
-		n, err := s.Store.SaveHistory(ctx, resets, c.ID, cursor, msgs, top)
+		part.Scan = scan
+		n, err := s.Store.SaveHistory(ctx, resets, c.ID, cursor, part)
 		if err != nil {
 			return total, err
 		}
 		total += n
 		progress(i + 1)
 	}
-	return total, nil
+	return total, failed
 }
 
 // upToDate reports whether the latest chat list shows nothing newer than the
-// cursor. Only history requests move the cursor (live messages do not), so
+// cursor, and no earlier request for this chat is unfinished. Only history
+// requests move the cursor (live messages do not), so
 // everything up to it was asked for (at most MaxPerChat a round). Without a cursor (never synced) or a newest
 // message id (the chat is not in the list, e.g. past MaxDialogs) the chat has
 // to be asked.
 func upToDate(c store.Chat, cursor int) bool {
-	return cursor > 0 && c.TopMsgID > 0 && c.TopMsgID <= cursor
+	return cursor > 0 && c.TopMsgID > 0 && c.TopMsgID <= cursor && !c.Behind
 }
 
 const metaUpdState = "updates.state"

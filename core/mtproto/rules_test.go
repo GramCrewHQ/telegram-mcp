@@ -30,12 +30,12 @@ func (m *manyAPI) Dialogs(ctx context.Context, max int) (store.ChatList, error) 
 	return store.ChatList{Chats: out}, nil
 }
 
-func (m *manyAPI) History(ctx context.Context, c store.Chat, minID int, since time.Time, max int) ([]store.Message, int, error) {
+func (m *manyAPI) History(ctx context.Context, c store.Chat, minID, before int, since time.Time, max int) (store.Part, error) {
 	if m.asked == nil {
 		m.asked = map[int64]bool{}
 	}
 	m.asked[c.ID] = true
-	return m.fakeAPI.History(ctx, c, minID, since, max)
+	return m.fakeAPI.History(ctx, c, minID, before, since, max)
 }
 
 // Switching on "All DMs" with 200 chats fetches the history of the 30 most

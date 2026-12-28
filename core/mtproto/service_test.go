@@ -22,7 +22,7 @@ func TestGuardBlocksServiceNotifications(t *testing.T) {
 	calls := map[string]func() error{
 		"draft": func() error { return gw.SaveDraft(ctx, c, "hi") },
 		"history": func() error {
-			_, _, err := gw.History(ctx, c, 0, time.Unix(0, 0), 10)
+			_, err := gw.History(ctx, c, 0, 0, time.Unix(0, 0), 10)
 			return err
 		},
 		"search": func() error {

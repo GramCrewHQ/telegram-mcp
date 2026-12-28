@@ -121,10 +121,11 @@ func TestDialogsAndHistory(t *testing.T) {
 	if len(chats) != 3 || chats[0].Title != "Alice" || chats[0].UnreadCount != 2 || chats[1].Kind != store.KindGroup || chats[1].ID != MarkChannel(2) || chats[2].ID != -3 {
 		t.Fatalf("%+v", chats)
 	}
-	msgs, top, err := gw.History(ctx, chats[0], 5, now.Add(-7*24*time.Hour), 100)
+	part, err := gw.History(ctx, chats[0], 5, 0, now.Add(-7*24*time.Hour), 100)
 	if err != nil {
 		t.Fatal(err)
 	}
+	top, msgs := part.Top, part.Messages
 	if top != 9 || len(msgs) != 2 || msgs[0].SenderName != "Alice" || msgs[1].SenderName != "Me" || msgs[0].ChatID != 1 {
 		t.Fatalf("top=%d %+v", top, msgs)
 	}
@@ -150,11 +151,11 @@ func (f *fakeAPI) Lookup(ctx context.Context, chats []store.Chat) (Found, error)
 	return Found{}, nil
 }
 
-func (f *fakeAPI) History(ctx context.Context, c store.Chat, minID int, since time.Time, max int) ([]store.Message, int, error) {
+func (f *fakeAPI) History(ctx context.Context, c store.Chat, minID, before int, since time.Time, max int) (store.Part, error) {
 	f.history++
 	f.histSince = append(f.histSince, since)
 	f.histMin = append(f.histMin, minID)
-	return []store.Message{{ChatID: c.ID, ID: minID + 1, Date: since.Add(time.Hour), Text: "hello"}}, minID + 1, nil
+	return store.Part{Messages: []store.Message{{ChatID: c.ID, ID: minID + 1, Date: since.Add(time.Hour), Text: "hello"}}, Top: minID + 1}, nil
 }
 
 func (f *fakeAPI) State(ctx context.Context) (UpdState, error) { return UpdState{Pts: 100}, nil }

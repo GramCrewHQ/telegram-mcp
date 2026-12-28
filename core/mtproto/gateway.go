@@ -14,6 +14,7 @@ import (
 
 	"github.com/GramCrewHQ/telegram-mcp/core/attach"
 	"github.com/GramCrewHQ/telegram-mcp/core/store"
+	"github.com/GramCrewHQ/telegram-mcp/core/waiting"
 )
 
 // channelOffset marks channel ids the same way Bot API clients do.
@@ -62,8 +63,8 @@ type Gateway struct {
 // NewGateway wraps an API client.
 func NewGateway(api *tg.Client) *Gateway { return &Gateway{api: api, now: time.Now} }
 
-// liveFloodWait is the longest FLOOD_WAIT that SaveDraft and ReadAttachment sit
-// out. AI apps give up on a call after a while and try again, which makes a
+// liveFloodWait is the longest FLOOD_WAIT that SaveDraft, ReadAttachment and
+// Before sit out. AI apps give up on a call after a while and try again, which makes a
 // longer wait worse.
 const liveFloodWait = 15 * time.Second
 
@@ -408,69 +409,169 @@ func lookup(chats []store.Chat, get func([]store.Chat) (tg.MessagesChatsClass, e
 }
 
 // ErrNotInChat means that the account is not in the group or channel.
-var ErrNotInChat = errors.New("mtproto: not in this chat any more")
+var ErrNotInChat = store.ErrNotInChat
 
 // notInChat reports whether Telegram refused a request because of its chat.
 func notInChat(err error) bool {
 	return errors.Is(err, ErrNotInChat) || tgerr.Is(err, "CHANNEL_PRIVATE", "CHANNEL_INVALID", "CHAT_ID_INVALID", "PEER_ID_INVALID")
 }
 
-// History fetches messages newer than minID and not older than since, up to
-// max, with a request per 100 of them. It also returns the highest message id
-// seen (for the sync cursor).
-func (g *Gateway) History(ctx context.Context, c store.Chat, minID int, since time.Time, max int) ([]store.Message, int, error) {
+// errNoProgress means that Telegram sent messages that it was not asked for. Going on
+// from them would never end.
+var errNoProgress = errors.New("mtproto: Telegram sent the same messages again")
+
+// History fetches messages newer than minID, older than the message before (0: from
+// the newest one on) and not older than since, up to max, with a request per 100 of
+// them.
+func (g *Gateway) History(ctx context.Context, c store.Chat, minID, before int, since time.Time, max int) (out store.Part, err error) {
 	peer, err := InputPeer(c)
 	if err != nil {
-		return nil, 0, err
+		return store.Part{}, err
 	}
-	var (
-		out      []store.Message
-		top      int
-		offsetID int
-	)
+	since = time.Unix(since.Unix(), 0) // messages have no fractions, and covered can't say them
+	offsetID := before
 	// Joins, pins and the like take places in an answer but are not stored.
-	for page := 0; len(out) < max && page*100 < max; page++ {
+	for page := 0; len(out.Messages) < max; page++ {
+		if page*100 >= max {
+			out.Next = offsetID
+			return out, nil
+		}
 		res, err := g.api.MessagesGetHistory(ctx, &tg.MessagesGetHistoryRequest{Peer: peer, OffsetID: offsetID, Limit: 100, MinID: minID})
 		if err != nil {
-			return nil, 0, err
+			return store.Part{}, err
 		}
 		modified, ok := res.AsModified()
 		if !ok {
-			return out, top, nil
+			return store.Part{}, errors.New("mtproto: Telegram returned no messages")
 		}
-		// The history of a public group can still be read after leaving it.
-		for _, ch := range modified.GetChats() {
-			if id, _, gone := stateOf(ch); gone && id == c.ID {
-				return nil, 0, ErrNotInChat
-			}
+		if err := stillIn(modified, c.ID); err != nil {
+			return store.Part{}, err
 		}
 		msgs := modified.GetMessages()
 		e := newEntities(modified.GetUsers(), modified.GetChats())
-		reachedOld := false
 		for _, mc := range msgs {
-			if mc.GetID() > top {
-				top = mc.GetID()
+			if len(out.Messages) == max { // a page has 100, however few are missing
+				return out, nil
+			}
+			if offsetID != 0 && mc.GetID() >= offsetID {
+				return store.Part{}, errNoProgress
 			}
 			offsetID = mc.GetID()
+			if offsetID > out.Top {
+				out.Top = offsetID
+			}
+			full, ok := mc.AsNotEmpty()
+			if !ok {
+				continue
+			}
+			date := time.Unix(int64(full.GetDate()), 0).UTC()
+			if date.Before(since) {
+				out.Covered = since
+				return out, nil
+			}
+			// The one before it can be of the same second.
+			out.Covered = date.Add(time.Second)
 			m, ok := mc.(*tg.Message)
 			if !ok {
 				continue
 			}
-			date := time.Unix(int64(m.Date), 0).UTC()
-			if date.Before(since) {
-				reachedOld = true
-				break
-			}
 			if sm, ok := e.message(m); ok {
 				sm.ChatID = c.ID
-				out = append(out, sm)
+				out.Messages = append(out.Messages, sm)
 			}
 		}
-		if reachedOld || len(msgs) < 100 {
-			break
+		// Telegram can send fewer than asked for although there are more. Then only
+		// its count tells where the chat begins, and with minID only an empty page or
+		// the ID after it that nothing is left.
+		if len(msgs) == 0 || minID == 0 && lastPage(res, page == 0, 100) || minID > 0 && offsetID == minID+1 {
+			out.Covered = time.Time{}
+			return out, nil
 		}
 	}
-	return out, top, nil
+	return out, nil
+}
+
+// stillIn returns ErrNotInChat if an answer shows that the account is not in the
+// chat. The history of a public group can still be read after leaving it.
+func stillIn(res tg.ModifiedMessagesMessages, chatID int64) error {
+	for _, ch := range res.GetChats() {
+		if id, _, gone := stateOf(ch); gone && id == chatID {
+			return ErrNotInChat
+		}
+	}
+	return nil
+}
+
+// lastPage reports whether a chat has no older messages than those of an answer to
+// a request for limit of them. Telegram can send fewer although there are more, so
+// only an exact count tells, or an empty page. newest: it began with the newest.
+func lastPage(res tg.MessagesMessagesClass, newest bool, limit int) bool {
+	end := func(n, count int, inexact bool, position int, known bool) bool {
+		return n == 0 || !inexact && count > 0 && (known || newest) && position+n >= count
+	}
+	switch m := res.(type) {
+	case *tg.MessagesMessagesSlice:
+		position, ok := m.GetOffsetIDOffset()
+		return end(len(m.Messages), m.Count, m.Inexact, position, ok)
+	case *tg.MessagesChannelMessages:
+		position, ok := m.GetOffsetIDOffset()
+		return end(len(m.Messages), m.Count, m.Inexact, position, ok)
+	case *tg.MessagesMessages: // Says that it is everything.
+		return len(m.Messages) < limit
+	}
+	return false
+}
+
+// Newest stands for the ID behind the newest message of any chat.
+const Newest = 1<<31 - 1
+
+// Before fetches the messages of a chat before one of them, for an AI that asks
+// for older ones than the index has. It makes one request, stores nothing and marks
+// nothing as read. The caller checks that the chat is connected. It returns a
+// *RetryLaterError if Telegram wants the account to wait.
+func (g *Gateway) Before(ctx context.Context, c store.Chat, before, limit int) (store.Page, error) {
+	peer, err := InputPeer(c)
+	if err != nil {
+		return store.Page{}, err
+	}
+	if before == Newest {
+		before = 0
+	}
+	res, err := g.api.MessagesGetHistory(WithFastFailFloodWait(ctx, liveFloodWait), &tg.MessagesGetHistoryRequest{Peer: peer, OffsetID: before, Limit: limit})
+	if tgerr.Is(err, "CHANNEL_PRIVATE") { // the others of notInChat can also be an old access hash
+		return store.Page{}, ErrNotInChat
+	}
+	if err != nil {
+		return store.Page{}, err
+	}
+	modified, ok := res.AsModified()
+	if !ok {
+		return store.Page{}, errors.New("mtproto: Telegram returned no messages")
+	}
+	if err := stillIn(modified, c.ID); err != nil {
+		return store.Page{}, err
+	}
+	page, e := store.Page{Messages: []store.Message{}}, newEntities(modified.GetUsers(), modified.GetChats())
+	for _, mc := range modified.GetMessages() {
+		if before != 0 && mc.GetID() >= before {
+			return store.Page{}, errNoProgress
+		}
+		page.Next = mc.GetID()
+		switch m := mc.(type) {
+		case *tg.Message:
+			if sm, ok := e.message(m); ok && sm.ChatID == c.ID {
+				page.Messages = append(page.Messages, sm)
+			}
+		case *tg.MessageService: // the first one of a supergroup that was a group
+			if a, ok := m.Action.(*tg.MessageActionChannelMigrateFrom); ok {
+				page.Group = MarkChat(a.ChatID)
+			}
+		}
+	}
+	if page.Next <= 1 || lastPage(res, before == 0, limit) {
+		page.Next = 0
+	}
+	return page, nil
 }
 
 // UpdState is the common update sequence state.
@@ -738,6 +839,7 @@ func (e entities) message(m *tg.Message) (store.Message, bool) {
 		text = store.NoText
 	}
 	sid, sname := e.senderName(m)
+	about := waiting.Of(m, func(id int64) bool { return e.users[id] != nil && e.users[id].Bot })
 	return store.Message{
 		ChatID:     peerID(m.PeerID),
 		ID:         m.ID,
@@ -747,5 +849,6 @@ func (e entities) message(m *tg.Message) (store.Message, bool) {
 		Text:       text,
 		Outgoing:   m.Out,
 		Attachment: attach.Describe(m),
+		Waiting:    &about,
 	}, true
 }

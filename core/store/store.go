@@ -21,6 +21,7 @@ import (
 	_ "modernc.org/sqlite" // pure-Go SQLite driver (no CGo)
 
 	"github.com/GramCrewHQ/telegram-mcp/core/attach"
+	"github.com/GramCrewHQ/telegram-mcp/core/waiting"
 )
 
 // Chat kinds.
@@ -75,7 +76,8 @@ type Chat struct {
 	// TopMsgID is the newest message id the latest chat list gave for the
 	// chat; 0 when that list did not include it (see UpsertChats).
 	TopMsgID int `json:"-"`
-	// Behind: the latest chat list has messages newer than the fetched history.
+	// Behind: the latest chat list has messages newer than the fetched history, or a
+	// request for them has only got a part so far (see Scan).
 	Behind bool `json:"-"`
 	// Held: a new supergroup that may be the upgrade of another group. No rule
 	// opens it until Telegram says where it comes from (see ChatList.Held).
@@ -97,6 +99,9 @@ type Message struct {
 	ChatTitle  string    `json:"chat_title,omitempty"` // filled on reads
 	// Attachment says what file came with the message. The file is not stored.
 	Attachment *attach.Info `json:"attachment,omitempty"`
+	// Waiting is what core/waiting needs of the message. Only InsertMessages and
+	// SaveHistory look at it, and WaitingIn gives it back. nil: not known.
+	Waiting *waiting.Message `json:"-"`
 }
 
 // Store wraps the SQLite database.
@@ -140,6 +145,7 @@ CREATE TABLE IF NOT EXISTS messages (
 	text TEXT NOT NULL,
 	outgoing INTEGER NOT NULL DEFAULT 0,
 	attachment TEXT NOT NULL DEFAULT '',
+	waiting TEXT NOT NULL DEFAULT '',
 	UNIQUE(chat_id, msg_id)
 );
 CREATE INDEX IF NOT EXISTS messages_chat_date ON messages(chat_id, date DESC);
@@ -154,12 +160,19 @@ CREATE TRIGGER IF NOT EXISTS messages_ad AFTER DELETE ON messages BEGIN
 END;
 CREATE TABLE IF NOT EXISTS cursors (
 	chat_id INTEGER PRIMARY KEY,
-	top_msg_id INTEGER NOT NULL
+	top_msg_id INTEGER NOT NULL,
+	covered_from INTEGER
 );
 CREATE TABLE IF NOT EXISTS meta (
 	key TEXT PRIMARY KEY,
 	value TEXT NOT NULL
 );
+CREATE TRIGGER IF NOT EXISTS scan_off AFTER UPDATE OF selected ON chats WHEN old.selected = 1 AND new.selected = 0 BEGIN
+	DELETE FROM meta WHERE key = '` + scanPrefix + `' || old.id;
+END;
+CREATE TRIGGER IF NOT EXISTS scan_gone AFTER DELETE ON chats BEGIN
+	DELETE FROM meta WHERE key = '` + scanPrefix + `' || old.id;
+END;
 CREATE TABLE IF NOT EXISTS counters (
 	key TEXT PRIMARY KEY,
 	value INTEGER NOT NULL
@@ -208,6 +221,15 @@ func Open(path string) (*Store, error) {
 	if err := addColumn(s.db, "messages", "attachment", `TEXT NOT NULL DEFAULT ''`); err != nil {
 		_ = s.Close()
 		return nil, fmt.Errorf("store: migrate messages: %w", err)
+	}
+	// The same goes for this one. "" is not "nobody was mentioned": see about.
+	if err := addColumn(s.db, "messages", "waiting", `TEXT NOT NULL DEFAULT ''`); err != nil {
+		_ = s.Close()
+		return nil, fmt.Errorf("store: migrate messages: %w", err)
+	}
+	if err := addColumn(s.db, "cursors", "covered_from", `INTEGER`); err != nil {
+		_ = s.Close()
+		return nil, fmt.Errorf("store: migrate cursors: %w", err)
 	}
 	if err := migrateRules(s.db); err != nil {
 		_ = s.Close()
@@ -275,7 +297,7 @@ func validKind(k string) bool {
 
 const chatCols = `id, kind, ifnull(bot, 0), bot IS NULL AND kind = '` + KindUser + `', title, username, access_hash, selected, sync_source, unread_count, last_message_at, top_msg_id,
 	EXISTS (SELECT 1 FROM cursors WHERE cursors.chat_id = chats.id), ifnull((SELECT new_id FROM moved_groups WHERE old_id = chats.id), 0),
-	top_msg_id > ifnull((SELECT cursors.top_msg_id FROM cursors WHERE cursors.chat_id = chats.id), 0), held`
+	top_msg_id > ifnull((SELECT cursors.top_msg_id FROM cursors WHERE cursors.chat_id = chats.id), 0) OR EXISTS (SELECT 1 FROM meta WHERE key = '` + scanPrefix + `' || chats.id), held`
 
 func scanChat(sc interface{ Scan(...any) error }) (Chat, error) {
 	var c Chat
@@ -382,12 +404,16 @@ func (s *Store) InsertMessages(ctx context.Context, msgs []Message) (int, error)
 	return n, tx.Commit()
 }
 
-// insertMessages keeps a message that is already there, but adds the attachment
-// that an older version didn't store. Such a row counts as written.
+// insertMessages keeps a message that is already there, but adds what an older
+// version didn't store, and takes the latest word on whether it still waits for an
+// answer: the user may have reacted to it meanwhile. Such a row counts as written.
 func insertMessages(ctx context.Context, tx *sql.Tx, msgs []Message) (int, error) {
-	stmt, err := tx.PrepareContext(ctx, `INSERT INTO messages(chat_id, msg_id, sender_id, sender_name, date, text, outgoing, attachment)
-		SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM chats WHERE id = ? AND `+syncedSQL+`)
-		ON CONFLICT(chat_id, msg_id) DO UPDATE SET attachment = excluded.attachment WHERE messages.attachment = '' AND excluded.attachment != ''`)
+	stmt, err := tx.PrepareContext(ctx, `INSERT INTO messages(chat_id, msg_id, sender_id, sender_name, date, text, outgoing, attachment, waiting)
+		SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM chats WHERE id = ? AND `+syncedSQL+`)
+		ON CONFLICT(chat_id, msg_id) DO UPDATE SET
+			attachment = CASE messages.attachment WHEN '' THEN excluded.attachment ELSE messages.attachment END,
+			waiting = CASE excluded.waiting WHEN '' THEN messages.waiting ELSE excluded.waiting END
+		WHERE messages.attachment = '' AND excluded.attachment != '' OR excluded.waiting NOT IN ('', messages.waiting)`)
 	if err != nil {
 		return 0, err
 	}
@@ -402,7 +428,11 @@ func insertMessages(ctx context.Context, tx *sql.Tx, msgs []Message) (int, error
 			}
 			attachment = string(b)
 		}
-		res, err := stmt.ExecContext(ctx, m.ChatID, m.ID, m.SenderID, m.SenderName, unix(m.Date), m.Text, boolInt(m.Outgoing), attachment, m.ChatID)
+		about, err := aboutOf(m.Waiting)
+		if err != nil {
+			return 0, err
+		}
+		res, err := stmt.ExecContext(ctx, m.ChatID, m.ID, m.SenderID, m.SenderName, unix(m.Date), m.Text, boolInt(m.Outgoing), attachment, about, m.ChatID)
 		if err != nil {
 			return 0, err
 		}
@@ -412,14 +442,61 @@ func insertMessages(ctx context.Context, tx *sql.Tx, msgs []Message) (int, error
 	return n, nil
 }
 
+// Scan is how far a chat was read by a history request that isn't finished. Until it is,
+// the cursor stays, and the chat is Behind, whatever the chat list shows.
+type Scan struct {
+	Top    int `json:"top"`    // the highest message ID seen: the cursor afterwards
+	Before int `json:"before"` // it goes on before this message; 0: there is none
+	Posts  int `json:"posts"`  // how many messages it had so far
+}
+
+// scanPrefix begins the keys in meta of the scans. They go with the cursors. If a chat is
+// disconnected or removed, triggers see to that: an older version, which doesn't know the
+// scans, can do it too, and then the first messages of the scan are not here any more.
+const (
+	scanPrefix = "scan:"
+	noScans    = `DELETE FROM meta WHERE key GLOB '` + scanPrefix + `*'`
+)
+
+// Scan returns the unfinished scan of a chat.
+func (s *Store) Scan(ctx context.Context, chatID int64) (Scan, error) {
+	return scanOf(ctx, s.db, chatID)
+}
+
+func scanOf(ctx context.Context, q querier, chatID int64) (sc Scan, err error) {
+	var raw string
+	err = q.QueryRowContext(ctx, `SELECT value FROM meta WHERE key = '`+scanPrefix+`' || ?`, chatID).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Scan{}, nil
+	}
+	if err == nil {
+		err = json.Unmarshal([]byte(raw), &sc)
+	}
+	return sc, err
+}
+
+// Part is the answer to a history request for the messages after a cursor.
+type Part struct {
+	Messages []Message
+	// Top is the highest message ID seen: the new cursor.
+	Top int
+	// Covered is the time from which on nothing is missing between the cursor and Top,
+	// zero if nothing is missing at all. If the cursor was 0, that is the whole chat.
+	Covered time.Time
+	// Next is not 0 if there is more, before this message.
+	Next int
+	// Scan is what the request went on with, if it did not begin with the newest message.
+	Scan Scan
+}
+
 // SaveHistory stores the answer to a history request that started at cursor
-// from: the messages and the new cursor together, so a cursor never stands
+// from: the messages and the new cursor or scan together, so neither ever stands
 // for messages that are not here. Returns how many rows are new.
 //
 // It saves nothing if the cursors were reset since resets was read (see
-// Resets; ErrIndexReset), or if the cursor is no longer from: the chat was
-// switched off and on during the request, and the next round reads it again.
-func (s *Store) SaveHistory(ctx context.Context, resets int, chatID int64, from int, msgs []Message, top int) (int, error) {
+// Resets; ErrIndexReset), or if the cursor or the scan is another one by now: the chat
+// was switched off and on during the request, and the next round reads it again.
+func (s *Store) SaveHistory(ctx context.Context, resets int, chatID int64, from int, p Part) (int, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
@@ -431,12 +508,33 @@ func (s *Store) SaveHistory(ctx context.Context, resets int, chatID int64, from 
 	if cur, err := cursor(ctx, tx, chatID); err != nil || cur != from {
 		return 0, err
 	}
-	n, err := insertMessages(ctx, tx, msgs)
+	if now, err := scanOf(ctx, tx, chatID); err != nil || now != p.Scan {
+		return 0, err
+	}
+	n, err := insertMessages(ctx, tx, p.Messages)
 	if err != nil {
+		return 0, err
+	}
+	top := max(p.Top, p.Scan.Top)
+	if p.Next != 0 {
+		raw, err := json.Marshal(Scan{Top: top, Before: p.Next, Posts: p.Scan.Posts + len(p.Messages)})
+		if err != nil {
+			return 0, err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO meta(key, value) SELECT '`+scanPrefix+`' || id, ? FROM chats WHERE id = ? AND `+syncedSQL, string(raw), chatID); err != nil {
+			return 0, err
+		}
+		return n, tx.Commit()
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM meta WHERE key = '`+scanPrefix+`' || ?`, chatID); err != nil {
 		return 0, err
 	}
 	if top > 0 {
 		if _, err := tx.ExecContext(ctx, setCursorSQL, chatID, top, chatID); err != nil {
+			return 0, err
+		}
+		// An older gap doesn't matter behind a newer one, and stays without one.
+		if _, err := tx.ExecContext(ctx, `UPDATE cursors SET covered_from = ?1 WHERE chat_id = ?2 AND (?1 > 0 OR ?3 = 0)`, unix(p.Covered), chatID, from); err != nil {
 			return 0, err
 		}
 	}
@@ -447,13 +545,13 @@ var msgSelect = `SELECT m.chat_id, m.msg_id, m.sender_id, m.sender_name, m.date,
 	FROM messages m JOIN chats c ON c.id = m.chat_id AND ` + syncedSQL
 
 func (s *Store) queryMessages(ctx context.Context, q string, args ...any) ([]Message, error) {
-	return s.collect(ctx, 0, nil, q, args...)
+	return collect(ctx, s.db, 0, nil, q, args...)
 }
 
 // collect reads the messages keep accepts (nil: all) until it has limit of
 // them (0: no limit).
-func (s *Store) collect(ctx context.Context, limit int, keep func(Message) bool, q string, args ...any) ([]Message, error) {
-	rows, err := s.db.QueryContext(ctx, q, args...)
+func collect(ctx context.Context, db querier, limit int, keep func(Message) bool, q string, args ...any) ([]Message, error) {
+	rows, err := db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -557,7 +655,7 @@ func (s *Store) SearchFunc(ctx context.Context, query string, chatID int64, limi
 		return out, err
 	}
 	// Rare: look further back to fill the places of those left out.
-	return s.collect(ctx, limit, keep, q, args...)
+	return collect(ctx, s.db, limit, keep, q, args...)
 }
 
 // SearchWords are the words of q that Search looks for; it ignores the rest of
@@ -605,7 +703,7 @@ func (s *Store) SetCursor(ctx context.Context, chatID int64, top int) error {
 // fetches each allowlisted chat's history again (for a longer look-back).
 // Messages already stored stay; refetched ones are deduplicated.
 func (s *Store) ResetCursors(ctx context.Context) error {
-	return s.reset(ctx, `DELETE FROM cursors`)
+	return s.reset(ctx, `DELETE FROM cursors`, noScans)
 }
 
 const metaWindow = "sync.window"
@@ -613,7 +711,7 @@ const metaWindow = "sync.window"
 // indexed is part of the recorded window and stands for what is kept of a
 // message. An index that an older version wrote, also in between, lacks some of
 // it, so its chats are read again. Change it when messages get another field.
-const indexed = " +attachments"
+const indexed = " +attachments +waiting"
 
 // UseWindow records the history window the cursors are read with and forgets
 // them if it was another one, or not recorded yet (an older version may have
@@ -635,6 +733,9 @@ func (s *Store) UseWindow(ctx context.Context, d time.Duration) error {
 		return nil
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM cursors`); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, noScans); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, setMetaSQL, metaWindow, want); err != nil {
