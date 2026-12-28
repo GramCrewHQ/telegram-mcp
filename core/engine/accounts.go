@@ -121,6 +121,7 @@ func (e *Engine) CancelLogin() error {
 
 func (e *Engine) runnerOptions() mtproto.RunnerOptions {
 	return mtproto.RunnerOptions{APIID: e.cfg.APIID(), APIHash: e.cfg.APIHash(), AppVersion: config.Version, Log: e.log.Printf,
+		Dial:     e.proxy.DialContext,
 		OnError:  e.opts.OnError,
 		OnPhase:  e.opts.OnPhase,
 		Lookback: func() time.Duration { return time.Duration(e.cfg.HistoryDays()) * 24 * time.Hour }}

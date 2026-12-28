@@ -78,6 +78,7 @@ type Engine struct {
 	vault   *vault.Vault
 	mcp     *mcp.Server
 	log     *diag.Log
+	proxy   *Proxy
 
 	lifecycle sync.Mutex // serializes sign-in, removal and settings of accounts
 	pending   *login
@@ -116,6 +117,8 @@ func New(o Options) (*Engine, error) {
 		return nil, fmt.Errorf("could not open the debug log: %w", err)
 	}
 	e := &Engine{opts: o, cfg: o.Config, manager: accounts.New(o.Config), vault: vault.New(o.Keyring, o.Config.Dir()), log: logf}
+	e.proxy = NewProxy(o.Config, o.Keyring)
+	e.proxy.redact = logf.Redact
 	e.mcp, err = mcp.NewCoreServer(config.Version, mcp.Deps{Accounts: e.Accounts, Now: o.Now, Filters: e.cfg.Filters, TokenSaver: e.cfg.TokenSaver})
 	if err != nil {
 		_ = logf.Close()

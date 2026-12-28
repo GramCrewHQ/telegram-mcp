@@ -15,6 +15,8 @@ import (
 	"github.com/gotd/td/rpc"
 	"github.com/gotd/td/telegram/auth"
 	"github.com/gotd/td/tgerr"
+
+	"github.com/GramCrewHQ/telegram-mcp/core/netproxy"
 )
 
 // ErrWrongPassword is returned by SubmitPassword for a rejected password.
@@ -53,6 +55,9 @@ func friendlyError(err error) string {
 		}
 		return "Telegram returned an error: " + e.Type + "."
 	}
+	if p := proxyProblem(err); p != nil {
+		return p.Error()
+	}
 	if isNetwork(err) {
 		return "Can’t reach Telegram right now. We’ll keep retrying."
 	}
@@ -76,6 +81,9 @@ func errorCode(err error) string {
 	if e, ok := tgerr.As(err); ok {
 		return e.Type
 	}
+	if p := proxyProblem(err); p != nil {
+		return string(p.Reason)
+	}
 	if isNetwork(err) {
 		return "NETWORK"
 	}
@@ -83,7 +91,7 @@ func errorCode(err error) string {
 }
 
 // Error classes reported through RunnerOptions.OnError: a fixed vocabulary
-// with no text and no ids in it.
+// with no text and no ids in it. A problem with the proxy is a netproxy.Reason.
 const (
 	ClassFloodWait       = "FLOOD_WAIT"
 	Class2FABadPassword  = "2FA_BAD_PASSWORD"
@@ -162,6 +170,9 @@ func ErrorClass(err error) string {
 		}
 		return ClassTelegramRequest
 	}
+	if p := proxyProblem(err); p != nil {
+		return string(p.Reason)
+	}
 	if isNetwork(err) {
 		return ClassNetwork
 	}
@@ -204,6 +215,9 @@ func passwordAnswer(err error) error {
 	if e, ok := tgerr.As(err); ok && (e.Code >= 500 || e.Code < 0) {
 		return errors.New("Telegram is having trouble right now (" + e.Type + "). Please try again.")
 	}
+	if p := proxyProblem(err); p != nil {
+		return errors.New(p.Error())
+	}
 	if isNetwork(err) {
 		return errors.New("Couldn’t reach Telegram to check the password. Please try again.")
 	}
@@ -216,13 +230,19 @@ func loginGone(err error) bool {
 	return tgerr.IsCode(err, 401)
 }
 
+// proxyProblem is the problem with the user's proxy in err, or nil.
+func proxyProblem(err error) *netproxy.Error {
+	p, _ := errors.AsType[*netproxy.Error](err)
+	return p
+}
+
 func isNetwork(err error) bool {
 	var pathErr *fs.PathError
 	if errors.As(err, &pathErr) {
 		return false // a local file problem, not the network
 	}
 	var ne net.Error
-	return errors.As(err, &ne) ||
+	return errors.As(err, &ne) || proxyProblem(err) != nil ||
 		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
 		errors.Is(err, context.DeadlineExceeded) ||
 		errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ECONNRESET) ||

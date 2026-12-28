@@ -30,6 +30,9 @@ const (
 	Service     = "GramCrew"
 	DEKAccount  = "session-dek"
 	SessionFile = "session.enc"
+	// ProxyAccount is the password of the user's proxy. It has nothing to do
+	// with a Telegram account and stays when the last one is removed.
+	ProxyAccount = "proxy-password"
 )
 
 var magic = []byte("GCV1")

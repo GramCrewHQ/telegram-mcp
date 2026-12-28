@@ -47,7 +47,7 @@ CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o /dev/null ./cmd/gramcrew
 
 People trust this program with their Telegram account. A change that weakens one of these rules won't be merged, even if it makes a feature possible.
 
-1. **Read, or save a draft. Nothing else.** Every Telegram request this project makes passes the guard in [`core/mtproto/guard.go`](core/mtproto/guard.go), which is an allowlist. Only the connection setup inside the Telegram library happens below it. It lets through reads, the calls needed to sign in and keep the session, and `messages.saveDraft`. Don't add a way around it.
+1. **Read, or save a draft. Nothing else.** Every Telegram request this project makes passes the guard in [`core/mtproto/guard.go`](core/mtproto/guard.go), which is an allowlist. Only the connection setup inside the Telegram library happens below it, and the connection test, which is the first step of that setup. It lets through reads, the calls needed to sign in and keep the session, and `messages.saveDraft`. Don't add a way around it.
 2. **Never send a message and never clear an unread badge.** That includes read receipts, view counters, typing status and reactions.
 3. **Chats stay private until the user connects them.** The check is part of the SQL queries in [`core/store`](core/store). A new query that returns messages must apply it too. Filtering the results afterwards is not enough.
 4. **Listen on `127.0.0.1` only.** The MCP endpoint and the daemon API must not be reachable from another machine, and both require a token. Requests that carry a local token must not use a proxy or follow redirects.

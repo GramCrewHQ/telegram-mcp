@@ -201,6 +201,9 @@ func (r *Runner) phoneCall(ctx context.Context, ch chan phoneRequest, req phoneR
 			return phoneStep{}, ctx.Err()
 		case <-t.C:
 			if r.withdraw(ch, req) {
+				if st := r.Status(); st.Phase == PhaseOffline && strings.HasPrefix(st.ErrorCode, "PROXY_") {
+					return phoneStep{}, &LoginError{Code: st.ErrorCode, Message: st.Error}
+				}
 				return phoneStep{}, asLoginError(context.DeadlineExceeded)
 			} // else it is being worked on, and that always ends with an answer
 		}

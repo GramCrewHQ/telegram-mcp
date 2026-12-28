@@ -119,7 +119,7 @@ func TestRetryCutsTheReconnectWait(t *testing.T) {
 	}
 	r.update(func(s *Status) { s.Phase = PhaseOffline })
 	done := make(chan error, 1)
-	go func() { done <- r.waitRetry(context.Background(), time.Minute) }()
+	go func() { _, err := r.waitRetry(context.Background(), time.Minute); done <- err }()
 	time.Sleep(20 * time.Millisecond)
 	r.RequestSync()
 	select {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"net"
 	"runtime"
 	"slices"
 	"sync"
@@ -20,7 +21,6 @@ import (
 	"github.com/gotd/td/telegram/dcs"
 	"github.com/gotd/td/tg"
 	"github.com/gotd/td/tgerr"
-	"golang.org/x/net/proxy"
 
 	"github.com/GramCrewHQ/telegram-mcp/core/store"
 )
@@ -107,8 +107,12 @@ type RunnerOptions struct {
 	// not block. Optional.
 	OnPhase func()
 	// OnError receives the class (ErrorClass, or ClassQRExpired) of
-	// every connection, sign-in and sync error. Optional.
+	// every connection, sign-in and sync error. While Telegram stays out of
+	// reach for the same reason, that is reported once. Optional.
 	OnError func(class string)
+	// Dial opens the connections to Telegram, for a proxy (netproxy.Dialer).
+	// nil connects directly.
+	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
 }
 
 // Runner owns the Telegram connection: login, live updates and sync loop.
@@ -138,6 +142,10 @@ type Runner struct {
 	pwBusy      bool       // a password is on its way or being checked
 	syncReq     chan struct{}
 	retryReq    chan struct{}
+	drop        context.CancelFunc // ends the connection of this moment
+	redial      bool               // Reconnect asked for a new connection
+	late        bool               // Reconnect waits for the end of a sign-in
+	lost        bool               // the error in st is about the connection
 	// resync asks the sync loop to forget the cursors before its next round.
 	resync atomic.Bool
 }
@@ -481,17 +489,59 @@ func (r *Runner) Resync() {
 	r.RequestSync()
 }
 
+// Reconnect connects again at once, for a changed proxy. A sign-in that waits
+// for a code or a password would have to start over, so it is finished first.
+func (r *Runner) Reconnect() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	switch r.st.Phase {
+	case PhaseSendingCode, PhaseCode, PhaseVerifying, PhasePassword:
+		r.late = true
+		return
+	}
+	r.late, r.redial = false, true
+	if r.drop != nil {
+		r.drop()
+		return
+	}
+	select { // waiting for the next try
+	case r.retryReq <- struct{}{}:
+	default:
+	}
+}
+
+// lateReconnect is the Reconnect that a sign-in held up.
+func (r *Runner) lateReconnect() {
+	r.mu.Lock()
+	late := r.late
+	r.mu.Unlock()
+	if late {
+		r.Reconnect()
+	}
+}
+
+// connected drops the error of the attempts before, which is about the
+// connection. One about the sign-in stays: the user has to see it.
+func (r *Runner) connected() {
+	r.update(func(s *Status) {
+		if r.lost {
+			s.Error, s.ErrorCode, r.lost = "", "", false
+		}
+	})
+}
+
 // waitRetry sleeps d before the next reconnect, or less if Retry is pressed.
-func (r *Runner) waitRetry(ctx context.Context, d time.Duration) error {
+func (r *Runner) waitRetry(ctx context.Context, d time.Duration) (pressed bool, err error) {
 	t := time.NewTimer(d)
 	defer t.Stop()
 	select {
 	case <-ctx.Done():
-		return ctx.Err()
+		return false, ctx.Err()
 	case <-t.C:
+		return false, nil
 	case <-r.retryReq:
+		return true, nil
 	}
-	return nil
 }
 
 // gotd can reconnect internally without returning from Client.Run. Keep
@@ -507,6 +557,46 @@ func (b staggered) NextBackOff() time.Duration {
 		return d
 	}
 	return d + b.jitter()
+}
+
+// Failed attempts in a row before gotd's own reconnecting is stopped and Run
+// tells the user what is wrong.
+const (
+	firstTries = 2 // the client has not reached Telegram yet
+	laterTries = 6 // about 10 seconds, if every attempt fails at once
+)
+
+// limited stops the retries when giveUp says so. gotd resets it with every
+// connection that works.
+type limited struct {
+	backoff.BackOff
+	fails  int
+	giveUp func(fails int) bool
+}
+
+func (b *limited) NextBackOff() time.Duration {
+	if b.fails++; b.giveUp(b.fails) {
+		return backoff.Stop
+	}
+	return b.BackOff.NextBackOff()
+}
+
+func (b *limited) Reset() {
+	b.fails = 0
+	b.BackOff.Reset()
+}
+
+// giveUp ends gotd's retries, which go on for ever and tell nobody. A sign-in
+// that waits for the user keeps them: a new client would lose it.
+func (r *Runner) giveUp(reached bool, fails int) bool {
+	if !reached {
+		return fails >= firstTries
+	}
+	switch r.Status().Phase {
+	case PhaseSendingCode, PhaseCode, PhasePassword:
+		return false
+	}
+	return fails >= laterTries
 }
 
 func reconnectBackoff(jitter func() time.Duration) backoff.BackOff {
@@ -546,15 +636,15 @@ func (r *Runner) Run(ctx context.Context) error {
 
 	// A gotd Client runs once (a second Run returns ErrAlreadyStarted), so
 	// every reconnect gets a new one over the same session storage.
-	newClient := func() *telegram.Client {
+	newClient := func(reached *atomic.Bool) *telegram.Client {
 		return telegram.NewClient(r.opts.APIID, r.opts.APIHash, telegram.Options{
-			ReconnectionBackoff: func() backoff.BackOff { return reconnectBackoff(r.reconnectJitter) },
-			SessionStorage:      r.opts.Session,
-			UpdateHandler:       dispatcher,
-			Middlewares:         r.opts.Pace.Middlewares(),
-			// Honours ALL_PROXY (socks5://host:port) and NO_PROXY, like gotd's
-			// OptionsFromEnvironment; without them it dials directly.
-			Resolver: dcs.Plain(dcs.PlainOptions{Dial: proxy.Dial}),
+			ReconnectionBackoff: func() backoff.BackOff {
+				return &limited{BackOff: reconnectBackoff(r.reconnectJitter), giveUp: func(fails int) bool { return r.giveUp(reached.Load(), fails) }}
+			},
+			SessionStorage: r.opts.Session,
+			UpdateHandler:  dispatcher,
+			Middlewares:    r.opts.Pace.Middlewares(),
+			Resolver:       dcs.Plain(dcs.PlainOptions{Dial: r.opts.Dial}),
 			Device: telegram.DeviceConfig{
 				DeviceModel:   "GramCrew Local",
 				SystemVersion: runtime.GOOS,
@@ -564,18 +654,31 @@ func (r *Runner) Run(ctx context.Context) error {
 	}
 
 	backoff := 2 * time.Second
+	unreached := "" // the reason Telegram was out of reach the last time
 	for {
-		r.update(func(s *Status) { s.Phase = PhaseConnecting })
-		client := newClient()
-		err := client.Run(ctx, func(ctx context.Context) error {
+		if unreached == "" {
+			r.update(func(s *Status) { s.Phase = PhaseConnecting })
+		} // else the screen keeps saying what is wrong until that changes
+		var reached atomic.Bool
+		client := newClient(&reached)
+		attempt, drop := context.WithCancel(ctx)
+		r.mu.Lock()
+		r.drop, r.redial, r.late = drop, false, false
+		r.mu.Unlock()
+		err := client.Run(attempt, func(ctx context.Context) error {
+			reached.Store(true)
+			r.connected()
+			unreached = ""
 			backoff = 2 * time.Second
 			r.mu.Lock()
 			r.fileDC = client.FileDC // profile photos live on their own DCs
 			r.mu.Unlock()
 			return r.Session(ctx, client.API(), client.MigrateTo, loggedIn)
 		})
+		drop()
 		r.mu.Lock()
-		r.gw, r.syncer, r.fileDC = nil, nil, nil
+		r.gw, r.syncer, r.fileDC, r.drop = nil, nil, nil, nil
+		redial := r.redial
 		r.mu.Unlock()
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -583,22 +686,58 @@ func (r *Runner) Run(ctx context.Context) error {
 		if r.opts.RevokeOnly || errors.Is(err, ErrBindFailed) || r.Status().LoginFailed {
 			return err
 		}
-		r.opts.OnError(ErrorClass(err))
 		if r.opts.AccountID != 0 && (errors.Is(err, errReauthenticate) || signedOut(err)) {
+			r.opts.OnError(ErrorClass(err))
 			return r.reauthenticate()
 		}
+		if redial {
+			r.opts.Log("telegram: connecting again")
+			unreached, backoff = "", 2*time.Second
+			r.connected() // what was wrong with the old proxy
+			r.update(func(s *Status) { s.Phase, s.QRURL = PhaseConnecting, "" })
+			continue
+		}
+		class := ErrorClass(err)
 		wait := backoff
 		if d, ok := tgerr.AsFloodWait(err); ok { // Telegram said when
 			wait = max(wait, d+floodMargin)
 		}
-		r.opts.Log("telegram: connection ended [%s], retrying in %s", logError(err), wait)
-		r.update(func(s *Status) { s.Phase, s.Error, s.ErrorCode = PhaseOffline, friendlyError(err), ErrorClass(err) })
-		if err := r.waitRetry(ctx, wait+r.opts.Jitter()); err != nil {
+		if !reached.Load() && isNetwork(err) {
+			wait = min(wait, unreachedWait)
+		}
+		if reached.Load() || class != unreached {
+			r.opts.OnError(class)
+			r.opts.Log("telegram: connection ended [%s], retrying in %s", logError(err), wait)
+		}
+		if !reached.Load() {
+			unreached = class
+		}
+		r.update(func(s *Status) {
+			s.Phase, s.QRURL, s.Error, s.ErrorCode = PhaseOffline, "", friendlyError(err), class
+			r.lost = !reached.Load() || isNetwork(err)
+		})
+		pressed, err := r.waitRetry(ctx, wait+r.opts.Jitter())
+		if err != nil {
 			return err
+		}
+		if pressed {
+			unreached = "" // show that something happens
+			r.mu.Lock()
+			changed := r.redial
+			r.mu.Unlock()
+			if changed {
+				r.connected()
+				backoff = 2 * time.Second
+				continue
+			}
 		}
 		backoff = min(backoff*2, time.Minute)
 	}
 }
+
+// unreachedWait is the longest wait between two tries while the network or the
+// proxy is down, so GramCrew is back soon after it.
+const unreachedWait = 15 * time.Second
 
 // handleMessage stores a pushed message. A chat seen for the first time (a
 // new DM or group) is added first so the sync rules decide about it; the
@@ -683,13 +822,24 @@ func (r *Runner) reauthenticate() error {
 	return errReauthenticate
 }
 
+// statusTimeout bounds the first question of a connection. The library asks it
+// again after every reconnect, also if each connection breaks before the answer.
+var statusTimeout = time.Minute
+
+func whoAmI(ctx context.Context, a *auth.Client) (*auth.Status, error) {
+	ctx, cancel := context.WithTimeout(ctx, statusTimeout)
+	defer cancel()
+	// A FLOOD_WAIT that lasts longer comes back at once, so Run waits it out.
+	return a.Status(WithFastFailFloodWait(ctx, statusTimeout))
+}
+
 // Session runs one connection's worth of work over api: sign in if needed
 // (QR code or phone code, then the 2FA password), then keep the index in sync until ctx
 // ends. Run calls it inside client.Run; tests call it with a fake Telegram
 // behind the real guard.
 func (r *Runner) Session(ctx context.Context, api *tg.Client, migrate func(ctx context.Context, dcID int) error, loggedIn qrlogin.LoggedIn) error {
 	a := auth.NewClient(api, crypto.DefaultRand(), r.opts.APIID, r.opts.APIHash)
-	st, err := a.Status(ctx)
+	st, err := whoAmI(ctx, a)
 	if err != nil {
 		return err
 	}
@@ -702,7 +852,7 @@ func (r *Runner) Session(ctx context.Context, api *tg.Client, migrate func(ctx c
 			return err
 		}
 		r.opts.Log("telegram: signed in")
-		if st, err = a.Status(ctx); err != nil {
+		if st, err = whoAmI(ctx, a); err != nil {
 			return err
 		}
 		if !st.Authorized {
@@ -772,6 +922,7 @@ func (r *Runner) Session(ctx context.Context, api *tg.Client, migrate func(ctx c
 	r.refuse(r.phoneReq, errLoginBusy) // queued while connecting
 	r.opts.Log("telegram: phase=%s", PhaseReady)
 	r.opts.OnPhase()
+	r.lateReconnect()
 	err = r.syncLoop(ctx, syncer)
 	if r.opts.AccountID != 0 && signedOut(err) {
 		return r.reauthenticate()
@@ -861,6 +1012,9 @@ func (r *Runner) watchScan(loggedIn qrlogin.LoggedIn, cancelQR context.CancelFun
 func (r *Runner) login(ctx context.Context, api *tg.Client, a *auth.Client, migrate func(ctx context.Context, dcID int) error, loggedIn qrlogin.LoggedIn) (err error) {
 	for {
 		r.update(func(s *Status) { s.Phase, s.QRURL = PhaseLoggedOut, "" })
+		if r.lateReconnect(); ctx.Err() != nil {
+			return ctx.Err() // a QR code that is already asked for waits for the new connection
+		}
 		var phone *phoneRequest
 		select {
 		case <-ctx.Done():
@@ -912,6 +1066,11 @@ func (r *Runner) login(ctx context.Context, api *tg.Client, a *auth.Client, migr
 			}
 			return err
 		case ctx.Err() != nil:
+			r.mu.Lock()
+			if r.redial && phone == nil {
+				r.StartLogin() // the QR code comes back over the new connection
+			}
+			r.mu.Unlock()
 			return ctx.Err()
 		case errors.Is(err, errConnectionLost):
 			return err // Run reconnects with a new client

@@ -66,24 +66,9 @@ func OpenIndex(cfg *config.Config, selector string) (a config.Account, st *store
 }
 
 // SetCredentials saves the user's own Telegram app credentials in dir. It
-// follows the rules of Start: a running instance keeps the settings in memory
-// and would write the old ones back.
+// follows the rules of Start (see whileIdle).
 func SetCredentials(ctx context.Context, dir string, getenv func(string) string, id int, hash string) error {
-	claim, err := daemon.Claim(ctx, dir)
-	if err != nil {
-		return err
-	}
-	defer claim.Close()
-	cfg, err := config.Open(dir, getenv)
-	if err != nil {
-		return err
-	}
-	port, err := mcp.Listen(cfg.MCPPort())
-	if err != nil {
-		return err
-	}
-	defer port.Close()
-	return cfg.SetCredentials(id, hash)
+	return whileIdle(ctx, dir, getenv, func(cfg *config.Config) error { return cfg.SetCredentials(id, hash) })
 }
 
 // ReadChats is what the CLI shows about one account's chats, whether it reads

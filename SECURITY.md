@@ -14,6 +14,8 @@ We fix security problems in the latest release.
 
 **Sessions.** A random 256-bit master key is stored in the macOS Keychain, Windows Credential Manager or the Linux Secret Service. Each account gets its own AES-256-GCM key, derived from the master key with HKDF-SHA256 and the account ID. A session file copied to another computer, or into another account's folder, can't be decrypted. Removing the last account deletes the master key.
 
+**Proxy.** The password of a proxy you set up with GramCrew is stored in the same keychain, or in a file in `GRAMCREW_KEYRING_DIR` if that is set. A password in `ALL_PROXY` or `HTTPS_PROXY` is read from there and not saved. Neither is written to `config.json` or the debug log. If the proxy fails, GramCrew reports it and doesn't connect without it. Whoever runs the proxy sees that you connect to Telegram, but can't read the traffic. The connection test asks Telegram's server for the first step of a connection and signs nobody in.
+
 **Telegram requests.** A guard checks every API call before it is sent. It allows reads, the calls needed for sign-in and `messages.saveDraft`. It rejects read receipts, view counters, sending, editing, deleting, downloads that nobody asked for and any method it doesn't know. Creating a Telegram account is blocked too.
 
 **Signing in.** You can use a QR code or your phone number. The number, the code and the two-step verification password go to Telegram only. They are kept in memory while you sign in and never written to disk or to the debug log. When you cancel, quit or let five minutes pass, GramCrew asks Telegram to cancel the unused code. Without a connection it can't, and the code expires on its own.

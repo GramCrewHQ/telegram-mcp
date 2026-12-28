@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/GramCrewHQ/telegram-mcp/core/filelock"
+	"github.com/GramCrewHQ/telegram-mcp/core/netproxy"
 	"github.com/GramCrewHQ/telegram-mcp/core/vault"
 )
 
@@ -105,6 +106,8 @@ type file struct {
 	FilterSecrets       *bool `json:"filter_secrets,omitempty"` // nil: on, see Filters
 	FilterUnsafeContent *bool `json:"filter_unsafe_content,omitempty"`
 	TokenSaver          *bool `json:"token_saver,omitempty"` // nil: on, see TokenSaver
+
+	Proxy *netproxy.Settings `json:"proxy,omitempty"` // nil: automatic
 
 	extra map[string]json.RawMessage
 }
@@ -370,6 +373,9 @@ func newToken(r io.Reader) (string, error) {
 // Dir is the data directory.
 func (c *Config) Dir() string { return c.dir }
 
+// Getenv reads the environment this configuration was loaded with.
+func (c *Config) Getenv(name string) string { return c.getenv(name) }
+
 // APIID returns the effective api_id, 0 if there is none.
 func (c *Config) APIID() int { c.mu.Lock(); defer c.mu.Unlock(); return c.creds.APIID }
 
@@ -463,6 +469,23 @@ func (c *Config) SetHistoryDays(days int) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.setLocked(func(f *file) { f.HistoryDays = days })
+}
+
+// Proxy is how the user wants to connect. It holds no password.
+func (c *Config) Proxy() netproxy.Settings {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.f.Proxy == nil {
+		return netproxy.Settings{Mode: netproxy.Auto}
+	}
+	return *c.f.Proxy
+}
+
+// SetProxy saves how to connect; engine.SetProxy also keeps the password.
+func (c *Config) SetProxy(s netproxy.Settings) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.setLocked(func(f *file) { f.Proxy = &s })
 }
 
 // Save persists the file-backed settings.

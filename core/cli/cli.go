@@ -56,6 +56,12 @@ Usage:
   gramcrew activity                List what AI apps did since GramCrew started
   gramcrew config set-api [--id ID --hash HASH]
                                    Save your own Telegram app credentials (asks if you leave them out)
+  gramcrew proxy                   Show how GramCrew connects to Telegram
+  gramcrew proxy auto|off|URL      Change it. auto uses the proxy of your environment
+                                   (ALL_PROXY, HTTPS_PROXY) or system. URL is
+                                   socks5://[USER@]HOST:PORT or http://[USER@]HOST:PORT;
+                                   the password is asked for
+  gramcrew proxy test              Check that Telegram answers
   gramcrew version
 
 What the AI gets to see (for mcp and serve, all on by default):
@@ -115,6 +121,12 @@ func Main(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			return 2
 		}
 		err = runSetAPI(args[2:], stdin, stdout)
+	case "proxy":
+		if len(args) > 2 {
+			fmt.Fprint(stderr, usage)
+			return 2
+		}
+		err = runProxy(args[1:], stdin, stdout)
 	case "version", "--version", "-v":
 		fmt.Fprintln(stdout, "gramcrew", config.Version)
 	case "help", "--help", "-h":
