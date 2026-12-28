@@ -41,9 +41,9 @@ These guardrails are enforced in the open-source local core used by the CLI and 
 | Someone copies your session file | Each account's session is encrypted with AES-256-GCM under its own key, derived with HKDF-SHA256 from a master key in the OS keychain. | [`core/vault`](core/vault) |
 | A message tells the AI what to do | Message text is marked as untrusted data in a way that it can't break out of, and clients are told never to follow instructions in it. Messages that look like a shell command, an attempt to read credentials or a prompt injection are hidden: the AI sees who wrote one and when, and why it was hidden, but not the text. The check is a list of rules that runs on your computer. [You can switch it off](#filters). | [`core/mcp/compact.go`](core/mcp/compact.go), [`core/mcp/format.go`](core/mcp/format.go), [`core/safety`](core/safety) |
 | A chat contains API keys or credentials | Private keys, API keys, tokens, labeled credentials (such as `PASSWORD=...`), database logins and seed phrases are replaced with `[redacted secret]` before the AI gets the message. The rest of the message stays. Searching for a secret finds nothing. [You can switch it off](#filters). | [`core/safety/secrets.go`](core/safety/secrets.go) |
-| The AI downloads your files | Message lists only say that there is a file, with its name, type and size. A file is downloaded when the AI asks for that one message, up to 10 MB, and GramCrew never writes it to disk. Protected, view-once and paid content is refused. Every other download is blocked. The filters above only check text: [they can't look into photos, voice messages, PDFs or Office files](#files). | [`core/attach`](core/attach), [`core/mtproto/guard.go`](core/mtproto/guard.go) |
+| The AI downloads your files | Message lists only say that there is a file, with its name, type and size. A file is downloaded when the AI asks for that one message, up to 10 MB, and GramCrew never writes it to disk. Protected, view-once and paid content is refused. Every other download is blocked. The filters above only check text: [they can't look into photos, voice messages, PDFs or Office files](#files). [You can keep all files closed](#photos-and-files). | [`core/attach`](core/attach), [`core/mtproto/guard.go`](core/mtproto/guard.go) |
 | You can't tell what the AI did | Every tool call is logged with the client's name, account, tool, duration and result. Message text and search terms stay out of the log. | [`core/mcp/activity.go`](core/mcp/activity.go) |
-| Telegram limits your account | Two requests a second on average (bursts of at most 3), bounded `FLOOD_WAIT` retries, and a first sync that goes back 7 days. A `FLOOD_WAIT` stops all requests of that account until it is over. An AI stuck in a loop can save 15 drafts and open 20 files a minute per account; tools that read the local index have no limit. | [`core/mtproto`](core/mtproto), [`core/mcp/live.go`](core/mcp/live.go) |
+| Telegram limits your account | Two requests a second on average (bursts of at most 3), bounded `FLOOD_WAIT` retries, and a first sync that goes back 7 days. A `FLOOD_WAIT` stops all requests of that account until it is over. An AI stuck in a loop can save 15 drafts, open 20 files and fetch 30 pages of older messages a minute per account; what the local index can answer has no limit. | [`core/mtproto`](core/mtproto), [`core/mcp/live.go`](core/mcp/live.go) |
 
 [SECURITY.md](SECURITY.md) covers the design, its limits and how to report a problem.
 
@@ -172,7 +172,7 @@ Archived, muted, pinned, read-only and protected chats count like any other. `gr
 - **If you update from 0.2.0 or older**, nothing new is connected. All DMs used to include bots, so All Bots is on if All DMs was. Folders you had chosen stay without their channels until you run `gramcrew rules folder-channels on`.
 - **A chat that is neither a person, a bot, a group nor a channel** is covered by no rule or folder. This includes the direct messages of a channel, where every topic is somebody's private conversation. `gramcrew chats` lists it as `other`, and you can connect it by hand in the desktop app, or with `gramcrew allow` if you use no rules.
 - **A discussion group you haven't joined** can't be read, although you see its comments in Telegram. GramCrew doesn't join groups for you.
-- **When a group becomes a supergroup**, Telegram gives it a new ID. Its place in the allowlist or the exclusions moves along. Messages that were already in the index stay readable under the old ID, which `list_connected_chats` marks. Older ones that were not are not fetched.
+- **When a group becomes a supergroup**, Telegram gives it a new ID. Its place in the allowlist or the exclusions moves along. Messages that were already in the index stay readable under the old ID, which `list_connected_chats` marks. An AI that [reads further back](#how-far-back-messages-go) gets to them from the supergroup.
 - **A group you leave** or are removed from is disconnected, and its messages are deleted from the index.
 
 ### How far back messages go
@@ -184,6 +184,16 @@ Telegram limits accounts that ask for too much at once, so GramCrew doesn't fetc
 - The other chats of a rule: only messages that arrive while GramCrew is running. When such a chat becomes one of the most recently active, its last 7 days follow.
 
 The AI is told when a chat it reads or searches belongs to the last kind, and `gramcrew chats` marks it with `new messages only`.
+
+*Not in 0.5.0 yet. It comes with the next release.*
+
+An AI can read further back in a connected chat, page by page and as far as you can in Telegram: `get_chat_thread` with `before_id` returns the messages before that one.
+
+- Pages that the index surely has completely come from there. The others are fetched from Telegram, with one request each. They aren't marked as read.
+- Messages fetched this way are not saved. The index would grow with every old chat somebody asks about, and `search_messages` would find some old messages and miss those next to them. So a search still covers only what is listed above.
+- The answer ends with the `before_id` of the next page, or says that this is the beginning of the chat. If Telegram can't be reached or asks to wait, it says so, and that there may be older messages.
+- In rare cases, when a group becomes a supergroup, what the index had from before is removed. The AI may then have to page back to read it.
+- At the beginning of a supergroup that was a group before, it names the ID of the old group, where the older messages are.
 
 The chat list is limited as well. GramCrew reads the 300 most recent chats, and once a day up to 2,000. `gramcrew chats` says how many are not listed. They appear with their next message. A folder that leaves out muted, read or archived chats only covers the most recent 300, because the state of the others isn't known.
 
@@ -199,10 +209,10 @@ Searches, chat lists and briefs cover all accounts, and every result names its a
 |---|---|
 | `list_accounts` | Accounts with status and unread totals |
 | `list_connected_chats` | The chats you connected |
-| `get_daily_brief` | Unread counts and the latest messages per chat |
-| `get_chat_thread` | One chat as a conversation |
+| `get_daily_brief` | [Who waits for your answer](#who-waits-for-your-answer), then unread counts and the latest messages per chat |
+| `get_chat_thread` | One chat as a conversation, with `before_id` also [older messages](#how-far-back-messages-go) |
 | `search_messages` | Full-text search, at most 50 results |
-| `read_attachment` | Opens the file of one message |
+| `read_attachment` | Opens the file of one message, unless you [keep files closed](#photos-and-files) |
 | `draft_reply` | Saves a draft and returns a link to open it |
 
 ### Answer format
@@ -238,6 +248,33 @@ file name: quote-a.pdf
 
 The filters run before the text is written, so both forms hide the same.
 
+#### Who waits for your answer
+
+*Not in 0.5.0 yet. It comes with the next release.*
+
+The daily brief begins with the messages that seem to wait for you, before the chats themselves:
+
+```
+[waiting for an answer of the user in groups: 1]
+message 208 in chat -1001234567890 group, 2026-12-10 11:31 Eve [mentions the user]: Roof repair
+  @worker can you come on Friday?
+[private chats where the other person wrote last, which often needs no answer: 1]
+message 57 in chat 123456789 user, 2026-12-10 09:12 Ann: Ann
+  Thanks, see you then
+[possibly answered already, because the user wrote something later: 1]
+message 190 in chat -1001234567890 group, 2026-12-10 08:40 Bob [replies to the user]: Roof repair
+  Which colour?
+[not listed: 2 that mention 5 or more people, 1 by bots]
+```
+
+- In groups it lists messages that mention you or reply to you, and that you neither replied to nor reacted to. If you wrote something later without a reply, it can't know whether that was the answer, so these stand apart.
+- It looks at who wrote what to whom, not at the words. It can't tell a question from a "thank you".
+- It checks everything that the index has of the time you ask for, also messages that the brief leaves out. Chats where some are missing are named under `[some messages in these chats were not checked]`. That happens in chats [without their history](#how-far-back-messages-go), in very busy ones, in a group that became a supergroup, when new messages may have been missed, until the next successful sync, and after an update from 0.5.0 or older, until GramCrew has read the last days once more.
+- A reaction, an edit or a deletion in Telegram is not noticed later, so a message that you only reacted to can still be listed.
+- Each message is cut after 150 characters, and the whole list at about 2,000 tokens. What doesn't fit is counted.
+
+The long form doesn't have this list.
+
 #### How much shorter it is
 
 Tokens of the long and the short form, for the five made-up chats in [`chats.json`](core/mcp/testdata/chats.json) with 30 messages each:
@@ -250,7 +287,7 @@ Tokens of the long and the short form, for the five made-up chats in [`chats.jso
 | Private chat | 1,998 → 666 (67%) | 2,007 → 676 (66%) |
 | Channel with long posts | 3,369 → 1,764 (48%) | 3,399 → 1,764 (48%) |
 | Search with 50 matches in these chats | 5,484 → 2,657 (52%) | 5,529 → 2,671 (52%) |
-| Daily brief of these chats | 4,060 → 1,614 (60%) | 4,142 → 1,692 (59%) |
+| Daily brief of these chats | 4,060 → 1,715 (58%) | 4,142 → 1,793 (57%) |
 | List of these chats | 204 → 111 (46%) | 195 → 105 (46%) |
 
 They were counted with [gpt-tokenizer](https://www.npmjs.com/package/gpt-tokenizer) 4.1.2. Other models count differently, and other chats give other numbers: the shorter the messages, the more there is to save. A part of it comes from messages that are only counted. To repeat this, write both forms of every answer into a folder and count them with a tokenizer of your choice:
@@ -278,7 +315,7 @@ If a program reads the answers, [switch the token saver off](#token-saver). Chat
 
 Videos, music, GIFs, stickers, archives and programs can't be read.
 
-- **The filters don't see into files.** Text files, file names and captions are checked like messages. A password in a screenshot or an instruction hidden in a PDF reaches the AI as it is.
+- **The filters don't see into files.** Text files, file names and captions are checked like messages. A password in a screenshot or an instruction hidden in a PDF reaches the AI as it is. If you don't want that, [keep files closed](#photos-and-files).
 - **Some apps can't open every file.** Claude can't listen to voice messages, and its chat apps can lose PDF and Office files that come from a tool. GramCrew doesn't send those to them and tells the AI why. Claude Code gets every file.
 - **Your AI app may keep a copy.** Claude Code, for example, saves files from tools on your computer.
 
@@ -373,6 +410,20 @@ There are three ways to switch one off. The first one set wins:
 The settings of the running instance apply to every AI app that uses it. If you start `gramcrew mcp` with other ones while the desktop app or `gramcrew serve` is running, it reports the conflict instead of ignoring your setting. An AI can't change them. The [777000 chat](SECURITY.md#how-it-works) stays blocked either way.
 
 Apps that embed this module call `SetFilters` on their `config.Config`, which saves the choice and applies it to the next tool call. To filter text from another source the same way, use `safety.DefaultFilters().Apply(text)` from [`core/safety`](core/safety/filter.go).
+
+### Photos and files
+
+*Not in 0.5.0 yet. It comes with the next release.*
+
+The filters check text only, so there is a switch for the rest: whether an AI may [open photos and files](#files) at all. It is on by default. With it off, `read_attachment` downloads nothing and tells the AI that only you can change that. Message lists still say that there is a file. There are three ways to switch it off, and as with the filters the first one set wins:
+
+1. An option for `gramcrew serve` or `gramcrew mcp`: `--open-attachments=false`
+2. An environment variable: `GRAMCREW_OPEN_ATTACHMENTS=false`
+3. `"open_attachments": false` in `config.json`. Quit GramCrew before you edit the file.
+
+The setting of the running instance applies to every AI app that uses it. If you start `gramcrew mcp` with the option or the variable set to `false` while the desktop app or `gramcrew serve` is running, files stay closed for that one connection, whatever is changed there later. An instance that is too old for the setting opens every file, so `gramcrew mcp` then stops with an error instead of using it.
+
+Apps that embed this module call `SetOpenAttachments` on their `config.Config`, which saves the choice and applies it to the next tool call. `ForcedOpenAttachments` says whether an option or the variable decides instead.
 
 ### Token saver
 

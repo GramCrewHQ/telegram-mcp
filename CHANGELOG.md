@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- The daily brief begins with [who waits for your answer](README.md#who-waits-for-your-answer): messages in groups that mention you or reply to you, and private chats where the other person wrote last. It says which chats it couldn't check completely. The long form (`--token-saver=false`) is as before.
+- An AI can read further back than the last days: `get_chat_thread` with `before_id` returns the messages before that one, from the index or from Telegram. [They are not saved and not marked as read.](README.md#how-far-back-messages-go)
+- [A switch for photos and files](README.md#photos-and-files). With `--open-attachments=false`, `GRAMCREW_OPEN_ATTACHMENTS=false` or `"open_attachments": false` in `config.json`, no AI can open them. It is on by default.
+
+### Changed
+
+- After the update, GramCrew reads the last days of your chats once more, in the background and at the usual pace, to find out who mentioned you. Nothing in the index is lost, and what isn't known yet is said in the brief.
+
+### Fixed
+
+- Many deleted messages in a row don't keep GramCrew from reading the older ones.
+
+For programs that embed the Go module: `Config.SetOpenAttachments`, `ForcedOpenAttachments` and `OverrideOpenAttachments` are new, and `mcp.Account` has `History`. `Gateway.History` returns a `store.Part`, which `Store.SaveHistory` takes. It has a new value, the time from which on nothing is missing.
+
 ## 0.5.0
 
 ### Added
