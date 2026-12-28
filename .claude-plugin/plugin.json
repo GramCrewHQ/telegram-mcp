@@ -1,7 +1,7 @@
 {
   "name": "gramcrew-telegram",
   "displayName": "GramCrew for Telegram",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Multi-account Telegram MCP connector that lets AI tools such as Claude and ChatGPT read the chats you pick and draft replies.",
   "author": {"name": "GramCrew"},
   "license": "Apache-2.0",
