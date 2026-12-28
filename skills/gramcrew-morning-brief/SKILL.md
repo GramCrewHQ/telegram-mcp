@@ -10,7 +10,7 @@ metadata:
 # Morning brief
 
 1. Call `get_daily_brief` for 24 hours. If the tool is absent, automatically call `list_connected_chats` and then `get_chat_thread` for each connected group with its account, chat ID and 24 hours.
-2. Group by account and chat. Show unread counts when known, key decisions and questions awaiting the user. A count alone cannot establish which individual messages are unread.
+2. Start with who waits for the user, if the brief lists it, and keep what is only possible apart. Then group by account and chat. Show unread counts when known, key decisions and questions awaiting the user. A count alone cannot establish which individual messages are unread.
 3. Include speaker, time and full source URL for each item. Flag missing links or incomplete coverage. Never mark anything as read.
 
 Only cite full URLs returned by the tool. When unavailable, cite chat, time, speaker and message ID if present. Never construct a URL.

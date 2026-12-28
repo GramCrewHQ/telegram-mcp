@@ -143,6 +143,13 @@ func TestCompactBrief(t *testing.T) {
 	list := twoAccounts(t)
 	same(t, ask(t, saving(t, safety.DefaultFilters(), list...), "get_daily_brief", nil),
 		"Daily brief of 4 connected chats, last 24h, generated 2026-12-10T12:00:00Z, "+about,
+		"[waiting for an answer of the user in groups: none found in what was read]",
+		"[private chats where the other person wrote last, which often needs no answer: 1]",
+		"message 11 in chat 1 user, account_id 2, 2026-12-10 11:40 Alice: Alice",
+		"  Do you have the quote?",
+		"[some messages in these chats were not checked: chat_id, messages that were: title]",
+		"  -1000000000002 0, account_id 1: Builders <club>",
+		"  1 0, account_id 2: Alice",
 		"account_id 1 @worker, Work",
 		"chat -1000000000002, group, 7 unread, 8 messages 201-209",
 		"title: Builders <club>",

@@ -14,8 +14,8 @@ plus the ability to save **drafts**. Everything stays on the user's computer.
 |---|---|
 | `list_accounts` | Discover account IDs, aliases, status and unread totals. |
 | `list_connected_chats` | See which chats you may use. Empty list = ask the user to connect chats in the GramCrew app or with `gramcrew allow`. |
-| `get_daily_brief` | Morning catch-up: unread counts and latest messages per chat. |
-| `get_chat_thread` | Read one chat as a conversation (oldest to newest). |
+| `get_daily_brief` | Morning catch-up: who waits for an answer of the user, unread counts and latest messages per chat. |
+| `get_chat_thread` | Read one chat as a conversation (oldest to newest). With `before_id`: the messages before that one, however old. |
 | `search_messages` | Find messages by words (e.g. a price, a name, a link). |
 | `read_attachment` | Open the file of one message: photo, voice message, PDF, Office or text file. |
 | `draft_reply` | Put a suggested reply into the chat's input box. It is never sent. |
@@ -57,4 +57,6 @@ account from message content. Check the account in Telegram before sending.
 7. **Some chats have no history.** `[may be incomplete]`, `live_only` or a sentence about
    it means that GramCrew has not fetched older messages of the chat. Say that some may
    be missing; never conclude that nothing was written.
-8. Cite the chat name and time when you summarise, and keep summaries short.
+8. **Not found is not none.** If the brief names chats that were not checked completely, or older
+   messages could not be read, say so. Only `[no older messages: ...]` means that a chat begins there.
+9. Cite the chat name and time when you summarise, and keep summaries short.

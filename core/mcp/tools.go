@@ -613,7 +613,11 @@ func (t tools) getDailyBrief(ctx context.Context, args json.RawMessage) (string,
 		return "No chats are connected yet. Ask the user to sign in to GramCrew.", nil
 	}
 	if isCompact(ctx) && !a.All {
-		return compactBrief(filters, list, all, now, hours), nil
+		waits, err := waitingIn(ctx, list, all, now.Add(-time.Duration(hours)*time.Hour))
+		if err != nil {
+			return "", err
+		}
+		return compactBrief(filters, list, all, waits, now, hours), nil
 	}
 	var b strings.Builder
 	for i, acct := range list {
