@@ -1,24 +1,37 @@
-# telegram-mcp
+# GramCrew (telegram-mcp)
 
 **Local-First Safe Multi-Account Telegram MCP Gateway**
 
-`gramcrew` is a single Go binary that lets Claude, or any other MCP client, read and search the Telegram chats you choose and save reply drafts in them. It signs in as you, runs on your computer and keeps everything there. There is no GramCrew server in between.
+**GramCrew** (`gramcrew`) is a local-first Telegram MCP gateway, distributed as a single Go binary and the GramCrew desktop app, that lets Claude and other MCP clients read and search the Telegram chats you choose and save reply drafts in them. It signs in as you. Both the CLI and the desktop app run on your computer with no GramCrew server in between.
 
-It can't send messages. It can't mark anything as read. Both are blocked in code before a request leaves your machine.
+The local core enforces four guardrails before a request leaves your machine or reaches the AI:
+
+- **Multi-account isolation:** separate sessions, indexes and allowlists per account; if two accounts share a chat, GramCrew refuses to guess and asks which one you mean.
+- **Unread-safe reads:** read receipts, view counters and "seen" calls are blocked in code locally.
+- **Hard block on Telegram login codes:** Telegram's Service Notifications chat (user ID `777000`) is blocked in code; no rule, folder or allowlist can open it.
+- **Draft-only writes and local safety filters:** `draft_reply` saves drafts only and cannot send messages; local rule-based filters mark message text as untrusted data and hide known patterns of prompt injection and secrets by default (filters can be switched off).
 
 ## Local vs Cloud
 
-| Setup | Where it runs | Clients | Availability | Source code |
-|---|---|---|---|---|
-| **Command line** (this repo) | On your own computer or server. Sessions and the message index stay on that machine. | Desktop and terminal MCP clients | While that machine is on | Open source, Apache-2.0 |
-| **Desktop app** ([gramcrew.com](https://gramcrew.com)) | On your own computer. Sessions and the message index stay there. | Desktop and terminal MCP clients | While the app is running | The core is open source, the interface is not |
-| **GramCrew Cloud** ([gramcrew.com](https://gramcrew.com)) | On GramCrew's servers, which hold the Telegram connection for you. | MCP clients on phones and the web | 24/7 | Closed source |
+| | **Command line** (this repo) | **Desktop app** ([gramcrew.com](https://gramcrew.com)) | **GramCrew Cloud** ([app.gramcrew.com](https://app.gramcrew.com)) |
+|---|---|---|---|
+| **Where it runs** | On your computer or server. Sessions and the SQLite message index stay on that machine. | On your computer. Sessions and the SQLite message index stay on that machine. | On GramCrew's servers, which keep the Telegram connection alive for you. |
+| **Clients** | Desktop and terminal MCP clients (stdio and local Streamable HTTP) | Desktop and terminal MCP clients (local Streamable HTTP, or stdio through the CLI) | MCP clients on phones, the web and desktop (`https://mcp.gramcrew.com/mcp`) |
+| **Availability** | While that machine is running | While the app is running | 24/7 |
+| **Install & dependencies** | Standalone static Go binary (GitHub Releases, Docker or `go install`), no Node.js needed. Optional `@gramcrew/telegram-mcp` npm launcher needs Node.js 18+. | Standalone native app ([gramcrew.com/download](https://gramcrew.com/download); macOS, Windows and Linux AppImage). No Node.js required. | No local install; configure in a browser at [app.gramcrew.com](https://app.gramcrew.com). |
+| **Telegram API credentials** | Your own `api_id` and `api_hash` from [my.telegram.org](https://my.telegram.org) (skipped if sharing the desktop app's connection) | Built-in app registration; no `my.telegram.org` setup | Managed by GramCrew; no `my.telegram.org` setup |
+| **Multi-account & Spaces** | Up to 5 active accounts with isolated sessions, indexes and allowlists; explicit account targeting on overlap | Up to 2 active accounts, with visual chat allowlists, Telegram folder selection and per-chat exclusions | Multiple isolated accounts with Spaces routing to scope chats by workspace or client |
+| **Write boundary** | Draft-only (`draft_reply`), enforced in code; cannot send messages or mark chats as read | Draft-only (`draft_reply`), enforced in the same open-source core; cannot send messages or mark chats as read | Draft-only by default, with optional send permission; does not mark chats as read |
+| **Key storage & client auth** | OS keychain (macOS Keychain, Windows Credential Manager, Linux Secret Service) or `GRAMCREW_KEYRING_DIR` for session keys; local 256-bit bearer token for clients | OS keychain (macOS Keychain, Windows Credential Manager, Linux Secret Service) for session keys; local 256-bit bearer token for clients | OAuth 2.1 for MCP clients |
+| **Source code** | Open source, Apache-2.0 | Open-source core (this repo); closed-source desktop interface | Closed source |
 
 Only what is in this repository is open source: the core and the `gramcrew` command line.
 
 ## What it protects you from
 
-| Risk | What `gramcrew` does | Code |
+These guardrails are enforced in the open-source local core used by the CLI and desktop app.
+
+| Risk | What GramCrew does | Code |
 |---|---|---|
 | The AI reads chats it shouldn't | No chat is connected until you connect it. Messages of other chats are never stored or shown to the AI, and the check is part of every SQL query. [Rules](#connect-chats-by-kind) can connect every chat of a kind, and single chats can be excluded. | [`core/store/rules.go`](core/store/rules.go) |
 | The AI reads your Telegram login codes | Telegram sends them from its Service Notifications chat (user ID `777000`). That chat is blocked in the code, so no rule, folder or allowlist can open it. | [`core/store/service.go`](core/store/service.go), [`core/mtproto/guard.go`](core/mtproto/guard.go) |
@@ -27,7 +40,7 @@ Only what is in this repository is open source: the core and the `gramcrew` comm
 | A reply goes out from the wrong account | If two of your accounts are in the same group, reading a thread or drafting a reply without naming the account fails and lists the matching accounts. The AI has to ask you. | [`core/mcp/accounts.go`](core/mcp/accounts.go) |
 | Someone copies your session file | Each account's session is encrypted with AES-256-GCM under its own key, derived with HKDF-SHA256 from a master key in the OS keychain. | [`core/vault`](core/vault) |
 | A message tells the AI what to do | Message text is marked as untrusted data in a way that it can't break out of, and clients are told never to follow instructions in it. Messages that look like a shell command, an attempt to read credentials or a prompt injection are hidden: the AI sees who wrote one and when, and why it was hidden, but not the text. The check is a list of rules that runs on your computer. [You can switch it off](#filters). | [`core/mcp/compact.go`](core/mcp/compact.go), [`core/mcp/format.go`](core/mcp/format.go), [`core/safety`](core/safety) |
-| A chat contains passwords or API keys | Private keys, API keys and tokens, passwords, database logins and seed phrases are replaced with `[redacted secret]` before the AI gets the message. The rest of the message stays. Searching for a secret finds nothing. [You can switch it off](#filters). | [`core/safety/secrets.go`](core/safety/secrets.go) |
+| A chat contains API keys or credentials | Private keys, API keys, tokens, labeled credentials (such as `PASSWORD=...`), database logins and seed phrases are replaced with `[redacted secret]` before the AI gets the message. The rest of the message stays. Searching for a secret finds nothing. [You can switch it off](#filters). | [`core/safety/secrets.go`](core/safety/secrets.go) |
 | The AI downloads your files | Message lists only say that there is a file, with its name, type and size. A file is downloaded when the AI asks for that one message, up to 10 MB, and GramCrew never writes it to disk. Protected, view-once and paid content is refused. Every other download is blocked. The filters above only check text: [they can't look into photos, voice messages, PDFs or Office files](#files). | [`core/attach`](core/attach), [`core/mtproto/guard.go`](core/mtproto/guard.go) |
 | You can't tell what the AI did | Every tool call is logged with the client's name, account, tool, duration and result. Message text and search terms stay out of the log. | [`core/mcp/activity.go`](core/mcp/activity.go) |
 | Telegram limits your account | Two requests a second on average (bursts of at most 3), bounded `FLOOD_WAIT` retries, and a first sync that goes back 7 days. A `FLOOD_WAIT` stops all requests of that account until it is over. An AI stuck in a loop can save 15 drafts and open 20 files a minute per account; tools that read the local index have no limit. | [`core/mtproto`](core/mtproto), [`core/mcp/live.go`](core/mcp/live.go) |
@@ -38,33 +51,34 @@ Only what is in this repository is open source: the core and the `gramcrew` comm
 
 Choose one of three ways to connect Telegram.
 
-### Option 1: the desktop app, nothing to register
+### Option 1: GramCrew desktop app (standalone native app)
 
-Install GramCrew from [gramcrew.com](https://gramcrew.com), open it and sign in by scanning the QR code or with your phone number and the 5-digit code Telegram sends you. It brings its own app registration.
+Download the GramCrew desktop app from [gramcrew.com/download](https://gramcrew.com/download) (macOS, Windows or Linux AppImage), open it and sign in by scanning the QR code or with your phone number and the 5-digit code Telegram sends you. It is a standalone native app: no Node.js and no Telegram API key required (and no command line on macOS or Windows).
 
 If you also install the CLI below, its commands use the desktop app's connection for as long as the app is running. You can skip the credentials.
 
-### Option 2: GramCrew Cloud (no Telegram API keys needed)
+### Option 2: GramCrew Cloud (no local install, no Telegram API keys)
 
-Open [app.gramcrew.com](https://app.gramcrew.com) on your phone or the web and select chats. Connect your MCP client to `https://mcp.gramcrew.com/mcp` using OAuth. GramCrew hosts the connection. Skip the local setup below.
+Open [app.gramcrew.com](https://app.gramcrew.com) on your phone or the web and select chats. Connect your MCP client to `https://mcp.gramcrew.com/mcp` using OAuth 2.1. GramCrew hosts the connection. Skip the local setup below.
 
 ### Option 3: the CLI on its own, with your own Telegram API credentials
 
-With Node.js 18 or newer, install it from npm:
+The `gramcrew` CLI is a standalone static Go binary with no Node.js dependency. Only the optional npm launcher below requires Node.js 18 or newer:
+
+1. **GitHub Releases (no Node.js):** Download the archive for your system from [Releases](https://github.com/GramCrewHQ/telegram-mcp/releases), check it against `SHA256SUMS.txt` and put `gramcrew` in your `PATH`.
+2. **Go toolchain (no Node.js):** Build it with Go 1.26 or newer:
+
+```bash
+go install github.com/GramCrewHQ/telegram-mcp/cmd/gramcrew@latest
+```
+
+3. **npm launcher (requires Node.js 18+):**
 
 ```bash
 npm install -g @gramcrew/telegram-mcp
 ```
 
 The [npm package](npm/README.md) is a small launcher without dependencies. On first use it downloads the binary for your system from Releases, checks it against `SHA256SUMS.txt` and keeps it in your cache folder.
-
-Or download the archive for your system from [Releases](https://github.com/GramCrewHQ/telegram-mcp/releases), check it against `SHA256SUMS.txt` and put `gramcrew` in your `PATH`.
-
-Or build it with Go 1.26 or newer:
-
-```bash
-go install github.com/GramCrewHQ/telegram-mcp/cmd/gramcrew@latest
-```
 
 The binary is static and needs no other files. It runs on macOS, Linux and Windows. It contains no Telegram app credentials, so create your own once:
 
@@ -347,7 +361,7 @@ Two filters decide what an AI gets to see of a message. Both are on by default. 
 
 | Setting | On | Off |
 |---|---|---|
-| `filter_secrets` | Passwords, keys, tokens and seed phrases become `[redacted secret]` | Messages are passed on as they are |
+| `filter_secrets` | API keys, private keys, tokens, labeled credentials and seed phrases become `[redacted secret]` | Messages are passed on as they are |
 | `filter_unsafe_content` | Text that looks like a shell command or a prompt injection is replaced with a note | The text is passed on, with a warning for the AI |
 
 There are three ways to switch one off. The first one set wins:

@@ -2,23 +2,28 @@
 
 **Local-First Safe Multi-Account Telegram MCP Gateway**
 
-`gramcrew` lets Claude, or any other MCP client, read and search the Telegram chats you choose and save reply drafts in them. It signs in as you, runs on your computer and keeps everything there. There is no GramCrew server in between.
+**GramCrew** is a local-first Telegram MCP gateway that lets Claude and other MCP clients read and search the Telegram chats you choose and save reply drafts in them. It signs in as you. This package, `@gramcrew/telegram-mcp`, is the npm launcher for its command line; both the CLI and the desktop app run on your computer with no GramCrew server in between.
 
-It can't send messages. It can't mark anything as read. Both are blocked in code before a request leaves your machine.
+The local core enforces four guardrails before a request leaves your machine or reaches the AI:
+
+- **Multi-account isolation:** separate sessions, indexes and allowlists per account; if two accounts share a chat, GramCrew refuses to guess and asks which one you mean.
+- **Unread-safe reads:** read receipts, view counters and "seen" calls are blocked in code locally.
+- **Hard block on Telegram login codes:** Telegram's Service Notifications chat (user ID `777000`) is blocked in code; no rule, folder or allowlist can open it.
+- **Draft-only writes and local safety filters:** `draft_reply` saves drafts only and cannot send messages; local rule-based filters mark message text as untrusted data and hide known patterns of prompt injection and secrets by default (filters can be switched off).
 
 ## Install
 
-### Option 1: the desktop app, nothing to register
+### Option 1: GramCrew desktop app (standalone native app)
 
-Open [GramCrew](https://gramcrew.com), sign in and select chats. While it runs, the CLI uses its connection. Install the npm package below and skip credential setup, login and sync.
+Download the GramCrew desktop app from [gramcrew.com/download](https://gramcrew.com/download) (macOS, Windows or Linux AppImage), sign in and select chats. It is a standalone native app: no Node.js and no Telegram API key required (and no command line on macOS or Windows). While it runs, the CLI can reuse its connection so you can skip credential setup, login and sync.
 
-### Option 2: GramCrew Cloud (no Telegram API keys needed)
+### Option 2: GramCrew Cloud (no local install, no Telegram API keys)
 
-Open [app.gramcrew.com](https://app.gramcrew.com) on your phone or the web and select chats. Connect your MCP client to `https://mcp.gramcrew.com/mcp` using OAuth. GramCrew hosts the connection. Skip the local setup below.
+Open [app.gramcrew.com](https://app.gramcrew.com) on your phone or the web and select chats. Connect your MCP client to `https://mcp.gramcrew.com/mcp` using OAuth 2.1. GramCrew hosts the connection. Skip the local setup below.
 
 ### Option 3: the CLI on its own, with your own Telegram API credentials
 
-You need Node.js 18 or newer on macOS (Apple silicon or Intel), Linux (x64 or arm64) or Windows (x64).
+Only this npm launcher requires Node.js 18 or newer (on macOS Apple silicon or Intel, Linux x64 or arm64, or Windows x64). The standalone Go binary from [GitHub Releases](https://github.com/GramCrewHQ/telegram-mcp/releases) and the GramCrew desktop app do not require Node.js.
 
 ```bash
 npm install -g @gramcrew/telegram-mcp
@@ -89,7 +94,7 @@ The [four skills](https://github.com/GramCrewHQ/telegram-mcp/tree/main/skills) c
 ## Safety guardrails
 
 - **You pick the chats.** No chat is connected until you connect it. Messages of other chats are never stored or shown to the AI.
-- **Login codes stay private.** Telegram's Service Notifications chat (user ID `777000`) is blocked in the code, and no setting can open it.
+- **Telegram login codes stay private.** Telegram's Service Notifications chat (user ID `777000`) is blocked in the code, and no setting can open it.
 - **Unread badges stay.** Read receipts, view counters and "seen" calls are rejected locally.
 - **Files on request.** The AI sees that a message has a file. It is downloaded only when the AI opens that one. The safety filters check text, not photos, voice messages, PDFs or Office files.
 - **Drafts only.** `draft_reply` puts the text in the chat's input box, and you press send.
@@ -101,11 +106,17 @@ The [four skills](https://github.com/GramCrewHQ/telegram-mcp/tree/main/skills) c
 
 ## Local vs Cloud
 
-| Setup | Where it runs | Clients | Availability | Source code |
-|---|---|---|---|---|
-| **Command line** (this package) | On your own computer or server. Sessions and the message index stay on that machine. | Desktop and terminal MCP clients | While that machine is on | Open source, Apache-2.0 |
-| **Desktop app** ([gramcrew.com](https://gramcrew.com)) | On your own computer. Sessions and the message index stay there. | Desktop and terminal MCP clients | While the app is running | The core is open source, the interface is not |
-| **GramCrew Cloud** ([gramcrew.com](https://gramcrew.com)) | On GramCrew's servers, which hold the Telegram connection for you. | MCP clients on phones and the web | 24/7 | Closed source |
+| | **Command line** (this package) | **Desktop app** ([gramcrew.com](https://gramcrew.com)) | **GramCrew Cloud** ([app.gramcrew.com](https://app.gramcrew.com)) |
+|---|---|---|---|
+| **Where it runs** | On your computer or server. Sessions and the SQLite message index stay on that machine. | On your computer. Sessions and the SQLite message index stay on that machine. | On GramCrew's servers, which keep the Telegram connection alive for you. |
+| **Clients** | Desktop and terminal MCP clients (stdio and local Streamable HTTP) | Desktop and terminal MCP clients (local Streamable HTTP, or stdio through the CLI) | MCP clients on phones, the web and desktop (`https://mcp.gramcrew.com/mcp`) |
+| **Availability** | While that machine is running | While the app is running | 24/7 |
+| **Install & dependencies** | Standalone static Go binary (GitHub Releases, Docker or `go install`), no Node.js needed. This npm launcher needs Node.js 18+. | Standalone native app ([gramcrew.com/download](https://gramcrew.com/download); macOS, Windows and Linux AppImage). No Node.js required. | No local install; configure in a browser at [app.gramcrew.com](https://app.gramcrew.com). |
+| **Telegram API credentials** | Your own `api_id` and `api_hash` from [my.telegram.org](https://my.telegram.org) (skipped if sharing the desktop app's connection) | Built-in app registration; no `my.telegram.org` setup | Managed by GramCrew; no `my.telegram.org` setup |
+| **Multi-account & Spaces** | Up to 5 active accounts with isolated sessions, indexes and allowlists; explicit account targeting on overlap | Up to 2 active accounts, with visual chat allowlists, Telegram folder selection and per-chat exclusions | Multiple isolated accounts with Spaces routing to scope chats by workspace or client |
+| **Write boundary** | Draft-only (`draft_reply`), enforced in code; cannot send messages or mark chats as read | Draft-only (`draft_reply`), enforced in the same open-source core; cannot send messages or mark chats as read | Draft-only by default, with optional send permission; does not mark chats as read |
+| **Key storage & client auth** | OS keychain (macOS Keychain, Windows Credential Manager, Linux Secret Service) or `GRAMCREW_KEYRING_DIR` for session keys; local 256-bit bearer token for clients | OS keychain (macOS Keychain, Windows Credential Manager, Linux Secret Service) for session keys; local 256-bit bearer token for clients | OAuth 2.1 for MCP clients |
+| **Source code** | Open source, Apache-2.0 | Open-source core ([telegram-mcp](https://github.com/GramCrewHQ/telegram-mcp)); closed-source desktop interface | Closed source |
 
 Only what is in the [telegram-mcp repository](https://github.com/GramCrewHQ/telegram-mcp) is open source: the core and the `gramcrew` command line.
 
