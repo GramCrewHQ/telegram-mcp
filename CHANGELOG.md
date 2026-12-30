@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.6.1] - 2026-12-30
+
+Maintenance release. GramCrew itself works as in 0.6.0.
+
+### Changed
+
+- Switch `@gramcrew/telegram-mcp` npm publishing to GitHub Actions OIDC Trusted Publishing with provenance attestation.
+
 ## 0.6.0
 
 ### Added
