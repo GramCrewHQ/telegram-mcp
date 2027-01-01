@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 
@@ -121,11 +122,33 @@ func TestAnswersWithoutTheTokenSaverAreThoseOfV020(t *testing.T) {
 			t.Fatal(err)
 		}
 		for i, body := range goldenCalls {
-			if got := s.Handle(context.Background(), []byte(body)); !bytes.Equal(got, want[i]) {
+			got := s.Handle(context.Background(), []byte(body))
+			if i == 1 { // the tools also have display data now, see TestToolsListHasTitlesHintsAndStatusText
+				if got, want := withoutDisplay(t, got), withoutDisplay(t, want[i]); !reflect.DeepEqual(got, want) {
+					t.Errorf("%s: %s\n got %v\nwant %v", name, body, got, want)
+				}
+				continue
+			}
+			if !bytes.Equal(got, want[i]) {
 				t.Errorf("%s: %s\n got %s\nwant %s", name, body, got, want[i])
 			}
 		}
 	}
+}
+
+// withoutDisplay is an answer to tools/list without what only changes how an AI app shows a tool.
+func withoutDisplay(t *testing.T, answer []byte) map[string]any {
+	t.Helper()
+	var out map[string]any
+	if err := json.Unmarshal(answer, &out); err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range out["result"].(map[string]any)["tools"].([]any) {
+		for _, key := range []string{"title", "annotations", "_meta"} {
+			delete(tool.(map[string]any), key)
+		}
+	}
+	return out
 }
 
 func withoutTokenSaver(t *testing.T) map[string]Deps {

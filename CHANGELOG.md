@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- AI apps show the tools with a readable name, such as "Search messages", and ChatGPT says what it is doing while a tool runs.
+- Every tool says whether it only reads. Four of the six tools that only read didn't, so an AI app could take them for tools that write and ask for permission. `draft_reply` says that it writes, because a new draft replaces the one in the chat.
+
+For programs that embed the Go module: `mcp.ToolDef` has `Title` and `Meta`, and its `Annotations` are a `*mcp.ToolAnnotations` instead of a map.
+
 ## [0.6.1] - 2026-12-30
 
 Maintenance release. GramCrew itself works as in 0.6.0.

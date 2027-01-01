@@ -63,10 +63,8 @@ const MaxDraftRunes = 4096
 func CoreToolDefs() ([]ToolDef, error) {
 	var m struct {
 		Tools []struct {
-			Name        string          `json:"name"`
-			Description string          `json:"description"`
-			InputSchema json.RawMessage `json:"input_schema"`
-			Annotations map[string]bool `json:"annotations"`
+			ToolDef
+			InputSchema json.RawMessage `json:"input_schema"` // the only name that differs from MCP
 		} `json:"tools"`
 	}
 	if err := json.Unmarshal(corepack.ManifestJSON, &m); err != nil {
@@ -74,7 +72,8 @@ func CoreToolDefs() ([]ToolDef, error) {
 	}
 	out := make([]ToolDef, 0, len(m.Tools))
 	for _, t := range m.Tools {
-		out = append(out, ToolDef{Name: t.Name, Description: t.Description, InputSchema: t.InputSchema, Annotations: t.Annotations})
+		t.ToolDef.InputSchema = t.InputSchema
+		out = append(out, t.ToolDef)
 	}
 	return out, nil
 }
