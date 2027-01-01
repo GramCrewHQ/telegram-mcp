@@ -190,7 +190,7 @@ func (h *host) check(cfg *config.Config, form *bool, st daemon.Status) error {
 	if err := checkAttachments(cfg, st.OpenAttachments); err != nil {
 		return err
 	}
-	return h.checkFilters(cfg, st.Filters)
+	return h.checkFilters(cfg, st.Filters, st.FilterKinds)
 }
 
 // checkAttachments refuses an instance that is too old for the setting (nil) if
@@ -209,7 +209,7 @@ func checkAttachments(cfg *config.Config, running *bool) error {
 
 // checkFilters compares the filters of the running instance (nil: it has
 // none) with the settings of this process.
-func (h *host) checkFilters(cfg *config.Config, running *safety.Filters) error {
+func (h *host) checkFilters(cfg *config.Config, running *safety.Filters, kinds []string) error {
 	if running == nil {
 		if cfg.Filters() == (safety.Filters{}) {
 			return nil
@@ -222,7 +222,13 @@ func (h *host) checkFilters(cfg *config.Config, running *safety.Filters) error {
 		}
 		return nil
 	}
-	if !cfg.ForcedFilters().Agree(*running) {
+	forced, now := cfg.ForcedFilters(), *running
+	if kinds != nil {
+		now = now.WithKinds(safety.KindsNamed(kinds...))
+	} else if forced.On|forced.Off != 0 { // it can't switch a single kind
+		return errOtherFilters
+	}
+	if !forced.Agree(now) {
 		return errOtherFilters
 	}
 	return nil

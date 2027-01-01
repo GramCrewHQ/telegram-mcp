@@ -633,7 +633,7 @@ func (s *Store) SearchFunc(ctx context.Context, query string, chatID int64, limi
 	var args []any
 	var fts []string
 	for _, t := range tokens {
-		if utf8.RuneCountInString(t) >= 3 {
+		if InIndex(t) {
 			fts = append(fts, `"`+strings.ReplaceAll(t, `"`, `""`)+`"`)
 			continue
 		}
@@ -670,6 +670,11 @@ func SearchWords(q string) []string {
 	}
 	return fields
 }
+
+// InIndex reports whether Search looks for word in the index, which has the text
+// and the name of the sender. Words of one or two characters are not in it, and
+// Search looks for them in the text only.
+func InIndex(word string) bool { return utf8.RuneCountInString(word) >= 3 }
 
 var likeSpecial = regexp.MustCompile(`[\\%_]`)
 

@@ -105,6 +105,12 @@ type file struct {
 
 	FilterSecrets       *bool `json:"filter_secrets,omitempty"` // nil: on, see Filters
 	FilterUnsafeContent *bool `json:"filter_unsafe_content,omitempty"`
+	FilterKeys          *bool `json:"filter_keys,omitempty"` // nil: as filter_secrets, see safety.Kinds
+	FilterWallets       *bool `json:"filter_wallets,omitempty"`
+	FilterPasswords     *bool `json:"filter_passwords,omitempty"`
+	FilterCodes         *bool `json:"filter_codes,omitempty"`
+	FilterBank          *bool `json:"filter_bank,omitempty"`
+	FilterIDs           *bool `json:"filter_ids,omitempty"`
 	OpenAttachments     *bool `json:"open_attachments,omitempty"`
 	TokenSaver          *bool `json:"token_saver,omitempty"` // nil: on, see TokenSaver
 

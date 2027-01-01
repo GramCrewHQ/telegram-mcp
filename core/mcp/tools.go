@@ -223,7 +223,7 @@ func (t tools) listConnectedChats(ctx context.Context, args json.RawMessage) (st
 // loggedTitle is a chat's title for the activity log, which only the user
 // reads. It holds no secrets, and nothing else needs hiding there.
 func (t tools) loggedTitle(c store.Chat) string {
-	return safety.Filters{Secrets: t.d.Filters().Secrets}.Apply(c.Title).Text
+	return t.d.Filters().OnlySecrets().Apply(c.Title).Text
 }
 
 // coverageNote says what may be missing in a chat, in words that also explain an

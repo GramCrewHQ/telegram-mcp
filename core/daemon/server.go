@@ -52,6 +52,9 @@ type Status struct {
 	Accounts    []mcp.AccountSummary `json:"accounts"`
 	// Filters is nil when the owner is too old to filter anything.
 	Filters *safety.Filters `json:"filters,omitempty"`
+	// FilterKinds names the kinds of secrets that are hidden. It is nil when the
+	// owner is too old to tell them apart.
+	FilterKinds []string `json:"filter_kinds,omitzero"`
 	// TokenSaver is nil when the owner is too old to have one.
 	TokenSaver *bool `json:"token_saver,omitempty"`
 	// OpenAttachments is nil when the owner is too old to keep files closed.
@@ -95,7 +98,7 @@ func handler(info Info, o Options) http.Handler {
 		st := Status{Version: info.Version, PID: info.PID, StartedAt: info.StartedAt, MCPEndpoint: o.MCPEndpoint, Accounts: list}
 		if r, ok := o.Backend.(FilterReporter); ok {
 			f := r.Filters()
-			st.Filters = &f
+			st.Filters, st.FilterKinds = &f, f.Kinds().Names()
 		}
 		if r, ok := o.Backend.(TokenSaverReporter); ok {
 			on := r.TokenSaver()

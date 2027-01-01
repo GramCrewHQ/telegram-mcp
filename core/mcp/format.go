@@ -72,18 +72,27 @@ func formatMessages(f safety.Filters, header string, msgs []store.Message) strin
 // searchable keeps the hits whose words are still there without the secrets.
 // Otherwise an AI could spell a secret out by searching for its beginnings.
 func searchable(f safety.Filters, query string) func(store.Message) bool {
-	if !f.Secrets {
+	if f.Kinds() == 0 {
 		return nil
 	}
 	words := store.SearchWords(query)
-	only := safety.Filters{Secrets: true} // also behind a text that is hidden as a whole
+	only := f.OnlySecrets() // also behind a text that is hidden as a whole
 	return func(m store.Message) bool {
-		r, from := only.Apply(m.Text), only.Apply(m.SenderName) // the search covers both
+		r, from := only.Apply(m.Text), only.Apply(m.SenderName)
 		if r.Secrets+from.Secrets == 0 {
 			return true
 		}
-		// A word must not reach across a placeholder or match one.
-		text := strings.ToLower(strings.ReplaceAll(r.Text+"\x00"+from.Text, safety.SecretPlaceholder, "\x00"))
-		return !slices.ContainsFunc(words, func(w string) bool { return !strings.Contains(text, strings.ToLower(w)) })
+		// A word must not reach across a placeholder or match one. Like the search,
+		// short words are only looked for in the text: one that the name has would
+		// keep a message that was found by a secret.
+		visible := func(s string) string {
+			return strings.ToLower(strings.ReplaceAll(s, safety.SecretPlaceholder, "\x00"))
+		}
+		text, name := visible(r.Text), visible(from.Text)
+		return !slices.ContainsFunc(words, func(w string) bool {
+			short := !store.InIndex(w)
+			w = strings.ToLower(w)
+			return !strings.Contains(text, w) && (short || !strings.Contains(name, w))
+		})
 	}
 }

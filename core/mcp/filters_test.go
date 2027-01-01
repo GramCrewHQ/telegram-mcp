@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -181,6 +183,54 @@ func TestSearchCannotGuessCardsCodesAndKeys(t *testing.T) {
 	} {
 		if text, _ := call(t, s, "search_messages", map[string]any{"query": query}); !strings.HasPrefix(text, fmt.Sprintf("%d match(es)", want)) {
 			t.Errorf("%q: want %d\n%s", query, want, text)
+		}
+	}
+}
+
+// Short words are only searched in the text. The name of the sender must not
+// keep a message that was found by a part of its secret.
+func TestShortWordsCannotGuess(t *testing.T) {
+	s, st, _, set := setupFilters(t)
+	set(safety.DefaultFilters())
+	fill(t, st, store.Message{Text: "lunch: your login code is 739164", SenderName: "Bob 73 91"}, store.Message{Text: "lunch: your login code is 520846", SenderName: "Bob 73 91"})
+	for query, want := range map[string]int{"73": 0, "91": 0, "lunch 73": 0, "lo": 2, "Bob": 2} {
+		if text, _ := call(t, s, "search_messages", map[string]any{"query": query}); !strings.HasPrefix(text, fmt.Sprintf("%d match(es)", want)) {
+			t.Errorf("%q: want %d\n%s", query, want, text)
+		}
+	}
+}
+
+// A search finds what the filter shows, for each kind on its own.
+func TestSearchFollowsTheKinds(t *testing.T) {
+	s, st, _, set := setupFilters(t)
+	queries, msgs := map[string]safety.Kinds{}, []store.Message{}
+	for kind, m := range map[safety.Kinds]struct{ text, query string }{
+		safety.Keys:      {"lunch API_KEY=q8Zr4Lm" + "X2vTn7KpW", "q8Zr4Lm"},
+		safety.Wallets:   {"lunch wallet 0x3c9d1f7a" + strings.Repeat("5b2e8d0c", 7), "0x3c9d"},
+		safety.Passwords: {"lunch bob@example.com:Tulip4821", "Tulip"},
+		safety.Codes:     {"lunch Your verification code is 739164", "7391"},
+		safety.Bank:      {"lunch IBAN DE89 3704 0044 " + "0532 0130 00", "3704"},
+		safety.IDs:       {"lunch passport: XY7654321", "XY76"},
+	} {
+		queries[m.query] = kind
+		msgs = append(msgs, store.Message{Text: m.text})
+	}
+	fill(t, st, msgs...)
+	for _, on := range append([]safety.Kinds{0, safety.AllKinds}, slices.Collect(maps.Values(queries))...) {
+		for _, kinds := range []safety.Kinds{on, safety.AllKinds &^ on} {
+			set(safety.DefaultFilters().WithKinds(kinds))
+			for query, kind := range queries {
+				want := 1
+				if kinds&kind != 0 {
+					want = 0
+				}
+				if text, _ := call(t, s, "search_messages", map[string]any{"query": query}); !strings.HasPrefix(text, fmt.Sprintf("%d match(es)", want)) {
+					t.Errorf("%q with %v: want %d\n%s", query, kinds.Names(), want, text)
+				}
+			}
+			if text, _ := call(t, s, "search_messages", map[string]any{"query": "lunch"}); !strings.HasPrefix(text, "6 match(es)") {
+				t.Errorf("with %v: %s", kinds.Names(), text)
+			}
 		}
 	}
 }

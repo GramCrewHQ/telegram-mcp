@@ -25,6 +25,9 @@ func TestFilterFlags(t *testing.T) {
 		"--filter-secrets=true":         safety.DefaultFilters(),
 		"--filter-unsafe-content=false": {Secrets: true},
 		"--filter-unsafe-content=false --filter-secrets=false": {},
+		"--filter-bank=false --filter-codes=false":             safety.DefaultFilters().WithKinds(safety.AllKinds &^ safety.Bank &^ safety.Codes),
+		"--filter-secrets=false --filter-wallets":              safety.DefaultFilters().WithKinds(safety.Wallets),
+		"--filter-keys=true --filter-secrets=false":            safety.DefaultFilters().WithKinds(safety.Keys),
 	} {
 		o, err := filterFlags(strings.Fields(in))
 		if err != nil {
@@ -41,7 +44,7 @@ func TestFilterFlags(t *testing.T) {
 	}
 	home(t)
 	offline(t)
-	for _, bad := range []string{"--filter-secret=false", "--filter-secrets=off", "--filter-secrets=", "false", "--filter-secrets=true --filter-secrets=false"} {
+	for _, bad := range []string{"--filter-secret=false", "--filter-secrets=off", "--filter-secrets=", "false", "--filter-secrets=true --filter-secrets=false", "--filter-bank=off", "--filter-bank=true --filter-bank=true", "--filter-banks=false", "--bank=false", "bank"} {
 		for _, command := range []string{"mcp", "mcp-proxy", "serve"} {
 			var out, errs bytes.Buffer
 			if code := Main(append([]string{command}, strings.Fields(bad)...), strings.NewReader(""), &out, &errs); code == 0 || !strings.Contains(errs.String(), "--filter-secrets=true|false") {
@@ -69,7 +72,7 @@ func TestMCPAppliesItsFilters(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if st, err := d.Status(t.Context()); err != nil || st.Filters == nil || *st.Filters != (safety.Filters{UnsafeContent: true}) {
+	if st, err := d.Status(t.Context()); err != nil || st.Filters == nil || *st.Filters != (safety.Filters{UnsafeContent: true}) || st.FilterKinds == nil || len(st.FilterKinds) != 0 {
 		t.Errorf("%v %+v", err, st)
 	}
 	if !cfg.Filters().Secrets {
@@ -90,12 +93,40 @@ func TestMCPRefusesARunningInstanceWithOtherFilters(t *testing.T) {
 		ok    bool
 	}{
 		"nothing asked": {ok: true}, "same": {flags: config.FilterOverrides{Secrets: &on}, ok: true}, "other": {flags: config.FilterOverrides{UnsafeContent: &off}},
+		"kind": {flags: config.FilterOverrides{Off: safety.Bank}}, "same kind": {flags: config.FilterOverrides{On: safety.Bank}, ok: true},
 		"environment": {env: "false"}, "same environment": {env: "true", ok: true},
 	} {
 		t.Setenv(config.EnvFilterSecrets, c.env)
 		h := newHost(time.Second)
 		h.filters = c.flags
 		if _, err := h.resolve(t.Context()); c.ok != (err == nil) || err != nil && !errors.Is(err, errOtherFilters) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// An instance from before the kinds says nothing about them.
+func TestKindsNeedAnInstanceThatKnowsThem(t *testing.T) {
+	home(t)
+	on, old := true, safety.DefaultFilters()
+	for name, c := range map[string]struct {
+		flags config.FilterOverrides
+		kinds []string
+		ok    bool
+	}{
+		"old, nothing asked": {ok: true},
+		"old, all":           {flags: config.FilterOverrides{Secrets: &on}, ok: true}, // as before
+		"old, one kind":      {flags: config.FilterOverrides{On: safety.Bank}},
+		"new, all":           {flags: config.FilterOverrides{Secrets: &on}, kinds: []string{"keys"}},
+		"new, one kind":      {flags: config.FilterOverrides{On: safety.Keys}, kinds: []string{"keys"}, ok: true},
+		"newer":              {flags: config.FilterOverrides{Secrets: &on}, kinds: append(safety.AllKinds.Names(), "future"), ok: true},
+	} {
+		cfg, err := config.Load(t.TempDir(), func(string) string { return "" })
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg.OverrideFilters(c.flags)
+		if err := newHost(time.Second).checkFilters(cfg, &old, c.kinds); c.ok != (err == nil) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}

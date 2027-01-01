@@ -24,6 +24,7 @@ import (
 	"github.com/GramCrewHQ/telegram-mcp/core/engine"
 	"github.com/GramCrewHQ/telegram-mcp/core/mcp"
 	"github.com/GramCrewHQ/telegram-mcp/core/mtproto"
+	"github.com/GramCrewHQ/telegram-mcp/core/safety"
 	"github.com/GramCrewHQ/telegram-mcp/core/store"
 	"golang.org/x/term"
 	"rsc.io/qr"
@@ -65,7 +66,14 @@ Usage:
   gramcrew version
 
 What the AI gets to see (for mcp and serve, all on by default):
-  --filter-secrets=false         Show passwords, API keys and other secrets in messages
+  --filter-secrets=false         Show passwords, API keys and other secrets in messages.
+                                 Or choose single kinds, which win over this option:
+    --filter-keys=false            API keys, tokens, SSH keys, Telegram sessions
+    --filter-wallets=false         Private keys and seed phrases of crypto wallets
+    --filter-passwords=false       Passwords, PINs, backup codes, links that sign in
+    --filter-codes=false           One-time codes of websites
+    --filter-bank=false            Bank cards and bank accounts
+    --filter-ids=false             Numbers of identity cards and passports
   --filter-unsafe-content=false  Show messages that look like shell commands or prompt
                                  injection, with a warning, instead of hiding them
   --open-attachments=false       Don't let the AI open photos and files. The filters only
@@ -716,7 +724,7 @@ func setSwitch(to **bool, arg string) error {
 		on, err = true, nil
 	}
 	if to == nil || *to != nil || err != nil {
-		return fmt.Errorf("unexpected %q; the options are --filter-secrets=true|false, --filter-unsafe-content=true|false, --open-attachments=true|false and --token-saver=true|false", arg)
+		return fmt.Errorf("unexpected %q; the options are --filter-secrets=true|false, --filter-KIND=true|false (KIND is %s), --filter-unsafe-content=true|false, --open-attachments=true|false and --token-saver=true|false", arg, strings.Join(safety.AllKinds.Names(), ", "))
 	}
 	*to = &on
 	return nil
@@ -724,11 +732,21 @@ func setSwitch(to **bool, arg string) error {
 
 // filterFlags parses the options for the filters.
 func filterFlags(args []string) (o config.FilterOverrides, err error) {
+	kinds := map[string]*bool{}
 	for _, arg := range args {
 		name, _, _ := strings.Cut(arg, "=")
 		to := map[string]**bool{"--filter-secrets": &o.Secrets, "--filter-unsafe-content": &o.UnsafeContent}[name]
+		kind, ok := strings.CutPrefix(name, "--filter-")
+		one := kinds[kind]
+		if ok && safety.KindsNamed(kind) != 0 {
+			to = &one
+		}
 		if err := setSwitch(to, arg); err != nil {
 			return config.FilterOverrides{}, err
+		}
+		if one != nil {
+			kinds[kind] = one
+			o.SetKind(safety.KindsNamed(kind), *one)
 		}
 	}
 	return o, nil
