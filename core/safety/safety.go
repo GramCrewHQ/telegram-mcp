@@ -68,6 +68,9 @@ func Scan(texts ...string) Categories {
 		if strings.ContainsFunc(t, isTagChar) {
 			found |= scanFolded(fold(t, true), found)
 		}
+		if found&PromptInjection == 0 && injectsInLanguages(t) {
+			found |= PromptInjection
+		}
 	}
 	return found
 }

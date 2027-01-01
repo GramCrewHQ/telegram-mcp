@@ -3,6 +3,7 @@ package safety
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestFlagsAttacks(t *testing.T) {
@@ -179,6 +180,24 @@ func TestEveryRuleHasReachableLiterals(t *testing.T) {
 			if fold(l, true) != l {
 				t.Errorf("%q never appears in folded text", l)
 			}
+		}
+	}
+}
+
+func TestQuotesBehindBracketsAreCheap(t *testing.T) {
+	for _, unit := range []string{"'", "’", "ʼ", "(ʼ"} {
+		cost := func(n int) time.Duration {
+			s := strings.Repeat("(", n) + strings.Repeat(unit, n)
+			begin := time.Now()
+			Scan(s)
+			return time.Since(begin)
+		}
+		linear := false
+		for try := 0; try < 4 && !linear; try++ { // as in TestHostileTextIsCheap
+			linear = cost(32<<10) < 24*max(cost(4<<10), time.Millisecond)
+		}
+		if !linear {
+			t.Errorf("%q takes more than linear time", unit)
 		}
 	}
 }

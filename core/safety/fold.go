@@ -18,8 +18,8 @@ var brackets = map[rune]byte{
 // Chinese characters used by the rules to their simplified form.
 var lookalikes = func() map[rune]rune {
 	m := map[rune]rune{}
-	from := []rune("аасԁеһіјӏкморԛѕтуѵԝхАВСЕНІЈКМОРЅТУХαβεικνορτυχΑΒΕΗΙΚΜΝΟΡΤΥΧΖıɡ" + "‐‑‒–—―−" + "∕⁄" + "∣" + "。｡､、" + "無視記規則設現統詞過終執運覆蓋個發開")
-	to := []rune("aacdehijlkmopqstyvwxabcehijkmopstyxabeikvoptuxabehikmnoptyxzig" + "-------" + "//" + "|" + "..,," + "无视记规则设现统词过终执运覆盖个发开")
+	from := []rune("аасԁеһіјӏкморԛѕтуѵԝхАВСЕНІЈКМОРЅТУХαβεικνορτυχΑΒΕΗΙΚΜΝΟΡΤΥΧΖıɡ" + "‐‑‒–—―−" + "∕⁄" + "∣" + "。｡､、" + "無視記規則設現統詞過終執運覆蓋個發開沒顯輸約複訴給從進")
+	to := []rune("aacdehijlkmopqstyvwxabcehijkmopstyxabeikvoptuxabehikmnoptyxzig" + "-------" + "//" + "|" + "..,," + "无视记规则设现统词过终执运覆盖个发开没显输约复诉给从进")
 	if len(from) != len(to) {
 		panic("safety: lookalike tables differ in length")
 	}
@@ -98,6 +98,7 @@ const quote = -2
 // takesCode reports whether a quote after b opens the argument of PowerShell's
 // iex, which would otherwise look the same as the name of the IEX exchange.
 func takesCode(b []byte) bool {
+	b = b[max(0, len(b)-128):] // it runs for every quote
 	arg := bytes.TrimRight(b, " \n(")
 	return len(arg) < len(b) && (bytes.HasSuffix(arg, []byte("iex")) || bytes.HasSuffix(arg, []byte("invoke-expression")))
 }
@@ -131,7 +132,7 @@ func foldRune(r rune) rune {
 		return '0' + (r-0x1d7ce)%10
 	case r >= 0x24b6 && r <= 0x24e9: // circled letters
 		return 'a' + (r-0x24b6)%26
-	case r == '‘', r == '’', r == '“', r == '”', r == '´':
+	case r == '‘', r == '’', r == '‛', r == 'ʼ', r == 'ʻ', r == '′', r == '´', r == '“', r == '”':
 		return quote
 	case r == 0x2028, r == 0x2029, r == 0x85:
 		return '\n'
