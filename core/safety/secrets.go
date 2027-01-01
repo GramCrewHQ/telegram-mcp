@@ -402,19 +402,17 @@ func headerSpans(text, lower string) []span {
 		if m[1] < taken {
 			continue
 		}
-		v := span{m[1], e.wordEnd(m[1])}
+		v, closed := span{m[1], e.wordEnd(m[1])}, &e.wordClosed
 		scheme := ""
 		if m[2] >= 0 {
 			scheme = strings.ToLower(text[m[2]:m[3]])
 		}
 		cookie := strings.Contains(strings.ToLower(text[m[0]:m[1]]), "cookie")
 		if cookie || scheme == "digest" || strings.HasPrefix(scheme, "aws4") { // a list of values
-			v.end = e.lineEnd(v.start)
+			v.end, closed = e.lineEnd(v.start), &e.lineClosed
 		}
 		// Keep what closes a quoted header.
-		for v.end > v.start && strings.IndexByte("\"'`\\,}])", text[v.end-1]) >= 0 {
-			v.end--
-		}
+		v.end = max(v.start, e.withoutClosing(closed, v.end))
 		got := head(text[v.start:v.end])
 		switch {
 		case !literal(got),
@@ -557,16 +555,14 @@ func namedSpans(text string, kinds Kinds) []span {
 		v, quotes := e.valueAt(from)
 		if v.start == v.end && m[16] >= 0 && !assigned { // on the next line, like after a heading
 			next := v.start + len(text[v.start:]) - len(strings.TrimLeft(text[v.start:], " \t\r\n"))
-			if v = (span{next, e.wordEnd(next)}); strings.TrimSpace(text[v.end:e.lineEnd(v.end)]) != "" || !passwordLike(text[v.start:v.end]) || strings.HasSuffix(text[v.start:v.end], ":") {
+			if v = (span{next, e.wordEnd(next)}); !e.blankBehind(v.end) || !passwordLike(text[v.start:v.end]) || strings.HasSuffix(text[v.start:v.end], ":") {
 				continue
 			}
 			identifier = false
 		}
 		// In a URL the value ends with its parameter.
 		if start > 0 && (text[start-1] == '?' || text[start-1] == '&') {
-			if i := strings.IndexAny(text[v.start:v.end], "&#"); i >= 0 {
-				v.end = v.start + i
-			}
+			v.end = min(v.end, e.parameterEnd(v.start))
 		}
 		if kind == seedPhrase && !quotes && m[16] >= 0 && identifier {
 			v.end = e.lineEnd(v.start)
@@ -600,8 +596,7 @@ func namedSpans(text string, kinds Kinds) []span {
 		case identifier:
 			ok = !(quotes && strings.Contains(core, " ") && !strings.ContainsFunc(core, isDigit)) // a label
 		case kind == password:
-			alone := strings.TrimSpace(text[v.end:e.lineEnd(v.end)]) == ""
-			ok = passwordLike(core) || alone && len(core) >= 4 && core[0] < utf8.RuneSelf ||
+			ok = passwordLike(core) || e.blankBehind(v.end) && len(core) >= 4 && core[0] < utf8.RuneSelf ||
 				len(core) >= 4 && strings.ContainsFunc(core, isLetter) && strings.ContainsAny(core, notInWords)
 		default:
 			ok = random(core, 6)
@@ -696,11 +691,14 @@ func inWord(text string, i int) bool {
 	return in(before) && in(behind)
 }
 
-// ends finds where words and lines end. It remembers the last answer, because
-// many names in one long word would otherwise read it again and again.
+// ends finds where words, lines and other parts end. It remembers the last
+// answer, because many names in front of one long word, or of a line with a long
+// end, would otherwise read it again and again.
 type ends struct {
-	text       string
-	word, line span
+	text                   string
+	word, line             span
+	parameter, blank       span
+	wordClosed, lineClosed span // the quotes and brackets at the end of a word and a line
 }
 
 func (e *ends) wordEnd(i int) int {
@@ -709,6 +707,29 @@ func (e *ends) wordEnd(i int) int {
 
 func (e *ends) lineEnd(i int) int {
 	return e.find(&e.line, i, func(r rune) bool { return r == '\n' })
+}
+
+// parameterEnd is where a parameter of a URL ends, if its word doesn't before.
+func (e *ends) parameterEnd(i int) int {
+	return e.find(&e.parameter, i, func(r rune) bool { return r == '&' || r == '#' })
+}
+
+// blankBehind reports that the rest of the line is white space.
+func (e *ends) blankBehind(i int) bool {
+	return e.find(&e.blank, i, func(r rune) bool { return !unicode.IsSpace(r) }) >= e.lineEnd(i)
+}
+
+// withoutClosing is where the quotes and brackets in front of end begin. last is
+// for ends of one kind, since words and lines take turns.
+func (e *ends) withoutClosing(last *span, end int) int {
+	if last.end != end {
+		i := end
+		for i > 0 && strings.IndexByte("\"'`\\,}])", e.text[i-1]) >= 0 {
+			i--
+		}
+		*last = span{i, end}
+	}
+	return last.start
 }
 
 func (e *ends) find(last *span, i int, stop func(rune) bool) int {

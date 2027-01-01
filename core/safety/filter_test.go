@@ -1,6 +1,7 @@
 package safety
 
 import (
+	"cmp"
 	"strings"
 	"testing"
 	"time"
@@ -682,6 +683,33 @@ func TestHostileTextIsCheap(t *testing.T) {
 		if !linear {
 			t.Errorf("%q: %s for 4 KB but %s for 32 KB", unit, small, large)
 		}
+	}
+}
+
+// Many names in front of one long word, or of a line with a long end: each of
+// them must not read it again. Quadratic work only shows in a long text here.
+func TestManyNamesAndALongEndAreCheap(t *testing.T) {
+	for _, s := range []struct {
+		front, tail string
+		kinds       Kinds
+	}{
+		{"cookie: a ", "}", 0}, {"authorization:", "'", 0}, {"cookie: a authorization: b ", "}", 0}, {"?sk=a", "?sk=a", 0}, {"?sk=a", "b", 0}, {"password: a ", " ", 0}, {"password:\n", " ", 0}, {"password: 'a ", " ", 0}, {"Passport:IS123456\n", "Passport:IS123456\n", IDs},
+	} {
+		t.Run(s.front+s.tail, func(t *testing.T) {
+			cost := func(size int) time.Duration {
+				text := strings.Repeat(s.front, size/2/len(s.front)) + strings.Repeat(s.tail, size/2/len(s.tail))
+				begin := time.Now()
+				redactSecrets(text, cmp.Or(s.kinds, Keys|Passwords))
+				return time.Since(begin)
+			}
+			var small, large time.Duration
+			for range 4 {
+				if small, large = cost(32<<10), cost(256<<10); large < 14*max(small, time.Millisecond) {
+					return
+				}
+			}
+			t.Errorf("%s for 32 KB but %s for 256 KB", small, large)
+		})
 	}
 }
 
