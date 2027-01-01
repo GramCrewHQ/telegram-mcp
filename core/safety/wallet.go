@@ -275,8 +275,8 @@ func base58Check(s, alphabet string) []byte {
 
 // What the words around 64 hexadecimal digits make of them.
 var (
-	hexMeaning = regexp.MustCompile(`(?i)((?:\b|_)(?:\w*tx(?:n|id|s|ids)?|txn?(?:[_-]\w+|(?-i:[A-Z]\w*))|transac\p{L}*|transaktion\p{L}*|\w*hash(?:es)?|commits?|sha-?\d*(?:sums?)?|digest|checksums?|integrity|signatures?|sig|(?:merkle|state)[ _-]?root|pub(?:lic)?[ _-]?keys?|refs|blocks?(?:\b|_)[\s:=#\d,("'\[]*$|(?:nonce|address\p{L}*|contract|object|package|event|topic\d?|_?id)(?:\b|_)[\s:=#("'\[]*$)(?:\b|_|$)|交易|哈希|签名|簽名|公钥|公鑰|地址|区块|區塊|提交|合约|合約|校验|хеш|хэш|транзакц|подпис|адрес|блок|署名|ハッシュ|取引|トランザクション|해시|거래|트랜잭션)` +
-		`|(?:\b|_)(?:keys?|wallets?|import|secret|seed|backup|restore)(?:\b|_)|钱包|錢包|密钥|私钥|導入|导入|кошел|ключ|ウォレット|지갑`)
+	hexMeaning = labelPattern(`(?i)((?:\b|_)(?:\w*tx(?:n|id|s|ids)?|txn?(?:[_-]\w+|(?-i:[A-Z]\w*))|transac\p{L}*|transaktion\p{L}*|\w*hash(?:es)?|commits?|sha-?\d*(?:sums?)?|digest|checksums?|integrity|signatures?|sig|(?:merkle|state)[ _-]?root|pub(?:lic)?[ _-]?keys?|refs|blocks?(?:\b|_)[\s:=#\d,("'\[]*$|(?:nonce|address\p{L}*|contract|object|package|event|topic\d?|_?id)(?:\b|_)[\s:=#("'\[]*$)(?:\b|_|$)|交易|哈希|签名|簽名|公钥|公鑰|地址|区块|區塊|提交|合约|合約|校验|хеш|хэш|транзакц|подпис|адрес|блок|署名|ハッシュ|取引|トランザクション|해시|거래|트랜잭션|` + publicHexNames + `)` +
+		`|(?:\b|_)(?:keys?|wallets?|import|secret|seed|backup|restore)(?:\b|_)|钱包|錢包|密钥|私钥|導入|导入|кошел|ключ|ウォレット|지갑|` + privateHexNames)
 	longValue   = regexp.MustCompile(`[0-9A-Za-z]{25}`)
 	newSentence = regexp.MustCompile(`(?:[.!?]\s|[。！？])\s*\S*\p{L}|[.!?]\p{Lu}\p{Ll}*\s`)
 	inPath      = regexp.MustCompile(`(?:://[^\s?#]*(?:#/[^\s?]*)?/|(?:^|[\s/"'(<])(?:tx|txs|transactions?|blocks?|commits?|blobs?|trees?|objects?|sha256)/|(?:^|[\s"'(<])(?:[\w.-]{1,40}/){2,8})$`)

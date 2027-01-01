@@ -654,11 +654,15 @@ func TestHostileTextIsCheap(t *testing.T) {
 		rawHex + " ", rawHex + "\n", "tx " + rawHex + " ", "https://a/" + rawHex, "wallet ", "[1,", "[1,2,3],", toBase58(signature) + " ", toArray(solana), toBase58(solana) + " ", xrp + " ", stellar + " ", strings.Repeat("A", 340) + " ", strings.Repeat("A", 200), "session ", "telethon ",
 		`"ciphertext":"`, `"ciphertext":"` + rawHex + `",`, "WIFI:", "WIFI:S:a;", "otpauth://", "PuTTY-User-Key-File-", "PuTTY-User-Key-File-2: a\nPrivate-Lines: 1\n", "AccountKey=", "pat", "sk1", "a_sk", "nsec1", "-us1", "keys only pwd=[", "keys only password=", "keys only seed phrase=[", "token=[", "pwd=[", "setup key ", "setup key: JBSW ", "JBSW ", "key: ",
 		"a@b.example:", "a@b.example / ", "a@", "login: a / ", "login:", "user a:b ", "https://login", "https://a/login/", "https://a/login/" + alnum20 + "/", "https://", "verification code ", "your code is ", "your a b code ", "1234 is your ", "1234 is ", "G-1234 ", "code 1234 to ", "код ", "никому ", "验证码", "验证码1234", "1234是", "otp for a b c ",
-		"DE89", "DE89 ", "DE89 3704 0044 0532 0130 00 ", "GB", "account ", "account number ", "account number of a ", "account: 1234 ", "bank account 1-", "iban ", "routing ", "счет ", "账号", "银行账号:1", "ssn ", "ssn: 123-45-6789 ", "passport ", "passport: A", "national id ", "身份证", "11010519491231002X ", "123.456.789-09 ", "A123456(3) ",
+		"DE89", "DE89 ", "DE89 3704 0044 0532 0130 00 ", "GB", "account ", "account number ", "account number of a ", "account: 1234 ", "bank account 1-", "iban ", "routing ", "счет ", "账号", "银行账号:1", "ssn ", "ssn: 123-45-6789 ", "passport ", "passport: A", "national id ", "身份证", "11010519491231002X ",
+		"kode ", "kode a anda ", "kata sandi anda ", "kata sandi a anda: ", "mã ", "mã a của bạn ", "mật khẩu của bạn: ", "kodunuz ", "a kodunuz 1234 ", "1234 kodunuz ", "şifre ", "انت ", "كلمة ", "رمز التحقق الخاص بك ", "مفتاح ل", "رقم حساب ", "rekening A", "rekening Ab ", "api 密钥: ", "密钥:", "api key " + rawHex + " ", "keys off api key " + rawHex + " ", "keys off api_key=Q9Tm42zx\nPIN: 4832\n", "keys off api_key=" + rawHex + "\n", "kode verifikasi Google ", "password is-", "password is now", "kata sandi saya1", "passport is1", "totp secret is", "kode verifikasi Google A: ", "api ", "api key anda ", "wallet_", "access_", "ـ", "a\u0301", "\u0301", "e\u0301\u0323 ", "ế", "İ", "٤", "compte d'", "123.456.789-09 ", "A123456(3) ",
 	} {
 		kinds := AllKinds
 		if rest, ok := strings.CutPrefix(unit, "keys only "); ok {
 			unit, kinds = rest, Keys
+		}
+		if rest, ok := strings.CutPrefix(unit, "keys off "); ok {
+			unit, kinds = rest, AllKinds&^Keys
 		}
 		cost := func(size int) time.Duration {
 			s := strings.Repeat(unit, size/len(unit)+1) + "]"

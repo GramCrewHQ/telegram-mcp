@@ -68,12 +68,13 @@ const (
 )
 
 var (
-	setupLabel = regexp.MustCompile(`(?i)(?:(?:\b|_)(?:setup|set-up|secret|entry|authenticator|2fa|two-factor|totp|otp|mfa|security)[ _-]*(?:setup[ _-]*|secret[ _-]*)?(?:key|secret|code)|(?:\b|_)(?:totp|2fa|authenticator)(?:\b|_)|设置密钥|設定金鑰|(?:两步|二步|双重|两步骤|安全)?(?:验证|驗證)?(?:密钥|密鑰|金鑰)|ключ(?:\s+(?:настройки|безопасности))?|clave(?: de configuración| secreta)?|chave(?: de configuração| secreta)?|clé(?: de configuration| secrète)?|einrichtungsschlüssel|セットアップ\s?キー|설정\s?키)` +
+	setupLabel = labelPattern(`(?i)(?:` + setupNames + `|(?:\b|_)(?:setup|set-up|secret|entry|authenticator|2fa|two-factor|totp|otp|mfa|security)[ _-]*(?:setup[ _-]*|secret[ _-]*)?(?:key|secret|code)|(?:\b|_)(?:totp|2fa|authenticator)(?:\b|_)|设置密钥|設定金鑰|(?:两步|二步|双重|两步骤|安全)?(?:验证|驗證)?(?:密钥|密鑰|金鑰)|ключ(?:\s+(?:настройки|безопасности))?|clave(?: de configuración| secreta)?|chave(?: de configuração| secreta)?|clé(?: de configuration| secrète)?|einrichtungsschlüssel|セットアップ\s?キー|설정\s?키)` +
 		whose + gives + verb + `?` + gives + setupKey)
 	// "TOTP secret:", but not "2FA code" or "2FA will ..."
 	sureSetup     = regexp.MustCompile(`(?i)(?:totp|otp|2fa|mfa|two|authenticator|步).*(?:key|secret|钥|鑰).*[:=]\s*$`)
 	unspoken      = regexp.MustCompile(`(?:^|[ -])[^aeiouy -]+(?:[ -]|$)`)
-	setupLiterals = []string{"totp", "2fa", "authenticator", "key", "secret", "code", "密钥", "密鑰", "金鑰", "ключ", "clave", "chave", "clé", "schlüssel", "キー", "키"}
+	anyKey        = regexp.MustCompile(`(?i)secret|` + keyNames)
+	setupLiterals = append(orPlainAll("kunci", "khóa", "khoá", "anahtar", "مفتاح", "totp", "2fa", "authenticator", "key", "secret", "code", "密钥", "密鑰", "金鑰", "ключ", "clave", "chave", "clé:", "clé de c", "clé sec", "schlüssel", "キー", "키"), "clé")
 
 	loginPair    = regexp.MustCompile(email + `(?:[:;|]|[ \t]+[/|][ \t]*|[ \t]*[/|][ \t]+|[ \t]+:[ \t]+)(\S{1,256})`)
 	loginLabeled = regexp.MustCompile(`(?i)(?:` + notInWord + `(?:login|log-in|user(?:name)?|account|acct|e-?mail|usuario|usuário|compte|konto|benutzer)|账号|帐号|賬號|帳號|账户|用户名|邮箱|логин|почта|アカウント|계정)[ \t]*[:=]?[ \t]*[^\s/|:;,]+[ \t]*[:/|][ \t]*(\S{1,256})`)
@@ -85,16 +86,39 @@ var (
 	uuid       = regexp.MustCompile(`^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$`)
 )
 
-func loginSpans(text, lower string) []span {
+// setupSpans finds setup keys for two-step verification. They are passwords, but
+// "API 密钥" and "钱包密钥" name keys of the same form, and a mere "secret" is
+// one of an API as well.
+func setupSpans(text, lower string, kinds Kinds) []span {
+	if !containsAny(lower, setupLiterals) {
+		return nil
+	}
 	var found []span
-	if containsAny(lower, setupLiterals) {
-		for _, m := range setupLabel.FindAllStringSubmatchIndex(text, -1) {
-			v := span{m[2], m[3]}
-			if n := setupKeyLen(text[v.start:v.end], sureSetup.MatchString(text[m[0]:v.start])); n > 0 && !isAlnumAt(text, v.start+n) {
-				found = append(found, span{v.start, v.start + n})
+	for _, m := range setupLabel.FindAllStringSubmatchIndex(text, -1) {
+		v := span{withLinked(text, m[2]), m[3]}
+		n := setupKeyLen(text[v.start:v.end], sureSetup.MatchString(text[m[0]:v.start]))
+		if n == 0 || isAlnumAt(text, v.start+n) {
+			continue
+		}
+		of := ownerOf(text, v.start)
+		if of == 0 {
+			label := text[m[0]:v.start]
+			if of = Passwords; anyKey.MatchString(label) {
+				of |= Keys
+			}
+			if aboutKeys.MatchString(label) { // see namedSpans
+				of |= Wallets
 			}
 		}
+		if kinds&of != 0 {
+			found = append(found, span{v.start, v.start + n})
+		}
 	}
+	return found
+}
+
+func loginSpans(text, lower string) []span {
+	var found []span
 	for _, re := range []*regexp.Regexp{loginPair, loginLabeled} {
 		if re == loginPair && !strings.Contains(text, "@") || !strings.ContainsAny(text, ":;/|") {
 			continue

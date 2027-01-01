@@ -7,6 +7,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 // This file finds credentials in text. Four kinds of evidence count: a shape
@@ -62,7 +64,19 @@ func legible(s string) (text string, at []int) {
 	}
 	b := make([]byte, 0, len(s))
 	at = make([]int, 0, len(s)+1)
+	composed := norm.NFC.IsNormalString(s)
 	for i := 0; i < len(s); {
+		if !composed { // letters whose accents are characters of their own
+			n := norm.NFC.NextBoundaryInString(s[i:], true)
+			if one := norm.NFC.String(s[i : i+max(n, 0)]); n > 0 && one != s[i:i+n] {
+				part, _ := legible(one) // in one piece, so it doesn't come back here
+				for k := range len(part) {
+					b, at = append(b, part[k]), append(at, i)
+				}
+				i += n
+				continue
+			}
+		}
 		r, n := utf8.DecodeRuneInString(s[i:])
 		c := -1 // the ASCII character to use instead
 		switch {
@@ -73,6 +87,17 @@ func legible(s string) (text string, at []int) {
 			c = int(r - 0xff01 + '!')
 		case unicode.Is(unicode.Pd, r) || r == '−':
 			c = '-'
+		case r >= '٠' && r <= '٩': // digits in Arabic and Persian
+			c = int(r - '٠' + '0')
+		case r >= '۰' && r <= '۹':
+			c = int(r - '۰' + '0')
+		case r == 'ı': // for Go, these two are no upper and lower case of i and I
+			c = 'i'
+		case r == 'İ':
+			c = 'I'
+		case r == 'ـ': // only makes an Arabic word longer
+			i += n
+			continue
 		default:
 			switch f := foldRune(r); f {
 			case quote: // the rules only know ' and "
@@ -135,13 +160,16 @@ func secretSpans(text string, kinds Kinds) []span {
 			found = append(found, walletKeySpans(text)...)
 		}
 		if run >= 64 {
-			found = append(found, hexKeySpans(text)...)
+			found = append(found, exceptAPIKeys(text, kinds, hexKeySpans(text))...)
 		}
 		found = append(found, seedSpans(text)...)
-		found = append(found, contextSpans(text, lower, run)...)
+		found = append(found, exceptAPIKeys(text, kinds, contextSpans(text, lower, run))...)
 	}
 	if kinds&Passwords != 0 {
 		found = append(found, passwordSpans(text, lower)...)
+	}
+	if kinds&(Passwords|Keys|Wallets) != 0 {
+		found = append(found, setupSpans(text, lower, kinds)...)
 	}
 	if kinds&Codes != 0 {
 		found = append(found, oneTimeCodeSpans(text, lower)...)
@@ -153,6 +181,36 @@ func secretSpans(text string, kinds Kinds) []span {
 		found = append(found, idSpans(text, lower)...)
 	}
 	return found
+}
+
+var (
+	apiName, walletName     = labelPattern(`(?i)` + keyOfAPI), labelPattern(`(?i)` + keyOfWallet)
+	apiBefore, walletBefore = labelPattern(`(?i)` + keyOfAPI + toValue), labelPattern(`(?i)` + keyOfWallet + `[ _-]?(?:key|secret)?` + toValue)
+)
+
+// toValue is all that may stand between the name of a key and its value.
+const toValue = `[\w.-]{0,24}["'` + "`" + `*_\\)\]]{0,4}` + ofMine + `[^\p{L}\d]{0,8}(?:(?:` + told + `)[^\p{L}\d]{0,8})?$`
+
+// ownerOf is the kind of key that the label in front of i names: Keys or
+// Wallets, or 0 if it doesn't say.
+func ownerOf(text string, i int) Kinds {
+	label := text[max(0, i-96):i]
+	switch {
+	case apiBefore.MatchString(label): // also WALLET_API_KEY
+		return Keys
+	case walletBefore.MatchString(label):
+		return Wallets
+	}
+	return 0
+}
+
+// exceptAPIKeys drops what a label calls the key of an API, if the user wants to
+// see those: it may have the form of a wallet key.
+func exceptAPIKeys(text string, kinds Kinds, found []span) []span {
+	if kinds&Keys != 0 {
+		return found
+	}
+	return slices.DeleteFunc(found, func(f span) bool { return ownerOf(text, f.start) == Keys })
 }
 
 // longestRun is the length of the longest string of characters keys are made
@@ -318,7 +376,7 @@ var (
 	// expression is code that computes the value: getPassword(), req.body.token
 	expression = regexp.MustCompile(`^(?:await\b.*|new\b.*|[A-Za-z_]\w*(?:\??\.[A-Za-z_]\w*)*\(.*|[A-Za-z_]\w*(?:\??\.[A-Za-z_]\w*)+[;,)]*)$`)
 	// notValues follow the name of a credential without being one.
-	notValues = regexp.MustCompile(`(?i)^(?:true|false|null|nil|none|undefined|empty|string|str|text|number|int|bool|boolean|any|object|bytes?|varchar|required|optional|yes|no|n/?a|ok|unknown|missing|invalid|incorrect|wrong|correct|expired|changed|updated|reset|forgotten|forgot|hidden|protected|secret|password|1password|token|please|same|link|here|sent|below|above|see|at|the|is|not|must|should|and|or)$`)
+	notValues = regexp.MustCompile(`(?i)^(?:true|false|null|nil|none|undefined|empty|string|str|text|number|int|bool|boolean|any|object|bytes?|varchar|required|optional|yes|no|n/?a|ok|unknown|missing|invalid|incorrect|wrong|correct|expired|changed|updated|reset|forgotten|forgot|hidden|protected|secret|password|1password|token|please|same|link|here|sent|below|above|see|at|the|is|not|must|should|and|or|\d+-(?:digit|char|character|letter|bit|byte)s?|(?:base\d+\w*|sha-?\d+|md5)-[a-z]+)$`)
 	// address is a public blockchain address, which people call a token.
 	address = regexp.MustCompile(`^(?:0x[0-9a-fA-F]{40}|T[1-9A-HJ-NP-Za-km-z]{33}|[EUk]Q[\w-]{46}|[1-9A-HJ-NP-Za-km-z]{32,44})$`)
 )
@@ -373,19 +431,28 @@ func headerSpans(text, lower string) []span {
 // credentialName matches the name of a credential, the rest of a longer name
 // and what stands between it and the value. The value is read separately: a
 // rejected one can hold the name of the next.
-var credentialName = regexp.MustCompile(`(?i)(?:` +
-	`(passwords?|passwd|passphrase|passcode|passwort|pwd|pass|\bpw\b|密码|密碼|口令|пароль|contraseña|senha|mot de passe|パスワード|비밀번호)` +
+var credentialName = labelPattern(`(?i)(?:` +
+	`(passwords?|passwd|passphrase|passcode|passwort|pwd|pass|\bpw\b|密码|密碼|口令|пароль|パスワード|비밀번호|` + passwordNames + `)` +
 	`|(seed[ _-]?(?:phrase|words)|mnemonic(?:[ _-]?phrase)?|(?:secret[ _-]?)?recovery[ _-]?phrase|助记词|助記詞)` +
-	`|((?:api|access|secret|private|auth|client|bot|webhook|encryption|signing|master|session|refresh|service|deploy|consumer|shared|license|bearer)[ _-]?(?:key|token|secret|hash)|secret|cl[ée]s? d'api|密钥|密鑰|私钥|私鑰|令牌)` +
+	`|((?:api|access|secret|private|auth|client|bot|webhook|encryption|signing|master|session|refresh|service|deploy|consumer|shared|license|bearer)[ _-]?(?:(?:secret|private)[ _-]?key|key|token|secret|hash)|` + walletKeyNames + `|` + privateKeyNames + `|` + apiKeyNames + `|` + keyNames + `|secret)` +
 	`|(token|[_-]key|\b[as]k\b)` +
-	`)([\w.-]*)(["'` + "`" + `*_\\)\]]{0,4})` +
+	`)([\w.-]*)(["'` + "`" + `*_\\)\]]{0,4})` + ofMine +
 	`(?:([ \t]*)(=>|:=|=|:)[ \t]*` + // assigned
-	`|([ \t]*(?:\b(?:is|was|to)\b|[ \t]-[ \t]|->|是|为|為|改成|改为|改為|设为|設為|设置为)[ \t]*:?[ \t]*)` + // told
+	`|([ \t]*(?:` + told + `)[ \t]*:?[ \t]*)` + // told
 	`|\s*)`) // or just next to each other
 
+// told stands between a name and its value in a sentence. A value can begin with
+// the same letters, see isGlued. \x{e0} is à, which labelPattern doesn't make an
+// "a" of: "la" needs its boundaries.
+const told = `\b(?:is|was|are|to|es|est|ist|lautet|adalah|ialah|la)\b(?:[ \t]+(?:now|still)\b)?|l\x{e0}|é|это|هو|هي|[ \t]-[ \t]|->|是|为|為|改成|改为|改為|设为|設為|设置为|は|が|는|은`
+
+var dayAtStart = regexp.MustCompile(`^\d{4}[-/.]\d{1,2}[-/.]\d{1,2}(?:[^\x21-\x7e]|$)`)
+
 // nameParts has a part of every name above.
-var nameParts = []string{"pass", "pwd", "pw", "seed", "mnemonic", "recovery", "key", "token", "secret", "hash", "ak", "sk", "d'api",
-	"密", "口令", "助", "私", "令牌", "пароль", "contraseña", "senha", "パスワード", "비밀번호"}
+var nameParts = append(orPlainAll("pass", "pwd", "pw", "seed", "mnemonic", "recovery", "key", "token", "secret", "hash", "ak", "sk", "d'api",
+	"密", "口令", "助", "私", "令牌", "пароль", "contraseña", "senha", "パスワード", "비밀번호",
+	"kennwort", "패스워드", "sandi", "khẩu", "şifre", "parola", "كلم", "السري", "schlüssel", "ключ", "токен", "キー", "トークン", "鍵", "키", "토큰", "anahtar", "belirtec", "jeton",
+	"clave", "llave", "chave", "clé priv", "clé secr", "clé api", "clés api", "clé d", "clés d", "kunci", "khóa", "khoá", "mã api", "mã truy", "mã thông báo", "مفتاح", "وصول", "金鑰", "權杖"), "clé")
 
 // Names that contain one of the words above but hold something else.
 var (
@@ -419,6 +486,10 @@ func namedSpans(text string, kinds Kinds) []span {
 				kind = k
 			}
 		}
+		if kind == password && strings.HasSuffix(strings.ToLower(text[m[2]:m[3]]), " api") { // "mã truy cập API"
+			kind = strong
+			m[2*strong], m[2*strong+1] = m[2], m[3]
+		}
 		start, end := m[2*kind], m[2*kind+1]
 		word, suffix := text[start:end], text[m[10]:m[11]]
 		for start > 0 && isNameByte(text[start-1]) {
@@ -429,7 +500,7 @@ func namedSpans(text string, kinds Kinds) []span {
 		separate := !told && m[16] < 0
 		from := m[1] // where the value starts
 		switch plural := strings.EqualFold(suffix, "s"); {
-		case word[0] >= utf8.RuneSelf && suffix != "": // no space after a Chinese name
+		case word[len(word)-1] >= utf8.RuneSelf && suffix != "": // no space after a Chinese name
 			from, suffix, told, separate = m[10], "", false, true
 			m[16] = -1
 		case separate && from == m[13]: // nothing in between
@@ -440,6 +511,16 @@ func namedSpans(text string, kinds Kinds) []span {
 			continue
 		case kind == weak && harmlessPrefix.MatchString(camelHump.ReplaceAllString(prefix, "${1}_${2}")):
 			continue
+		}
+		if told && strings.ContainsAny(text[m[18]:m[19]], "はが는은") && dayAtStart.MatchString(text[from:]) {
+			continue // the day on which the password was changed
+		}
+		if from == m[1] && m[16] < 0 && isGlued(text, from) { // no "is", but the start of "is-land2026"
+			for from > m[13] && !isSpace(text[from-1]) {
+				from--
+			}
+			told = told && strings.TrimSpace(text[m[18]:max(m[18], from)]) != ""
+			separate = !told
 		}
 		name := prefix + word + suffix
 		shouting := strings.ContainsFunc(name, isUpper) && !strings.ContainsFunc(name, isLower)
@@ -462,6 +543,9 @@ func namedSpans(text string, kinds Kinds) []span {
 		case kind == password:
 			of = Passwords
 		case kind == seedPhrase:
+			of = Wallets
+		case apiName.MatchString(name):
+		case walletName.MatchString(name):
 			of = Wallets
 		case aboutKeys.MatchString(name): // a private key may open either
 			of |= Wallets
@@ -535,6 +619,16 @@ const notInWords = "0123456789!@#$%^&*+=~|"
 func passwordLike(v string) bool {
 	return len(v) >= 6 && !strings.Contains(v, "://") && strings.ContainsAny(v, notInWords)
 }
+
+// isGlued reports that the word in front of i, such as "is", goes on behind it,
+// so it is a part of the value.
+func isGlued(text string, i int) bool {
+	before, _ := utf8.DecodeLastRuneInString(text[:i])
+	behind, _ := utf8.DecodeRuneInString(text[i:])
+	return before < 0x2e80 && !strings.ContainsRune(" \t\r\n:=>,،(\"'`*", before) && i < len(text) && !unicode.IsSpace(behind) && !strings.ContainsRune("\"'`", behind)
+}
+
+func isSpace(c byte) bool { return c == ' ' || c == '\t' || c == '\r' || c == '\n' }
 
 func isNameByte(c byte) bool {
 	return c == '_' || c == '-' || c == '.' || isDigit(rune(c)) || isLetter(rune(c))
@@ -631,8 +725,8 @@ func (e *ends) find(last *span, i int, stop func(rune) bool) int {
 // Words that say what an otherwise ordinary string is.
 var (
 	// Not the first line of a PEM block, which is no wallet.
-	aboutKeys   = regexp.MustCompile(`(?i)(?:priv(?:ate)?|secret|wallet)[\s_-]{0,3}keys?(?:[^\w-]|_|-[^-]|$)|\bpk\b|私钥|私鑰|密钥|приватн|clave privada|秘密鍵|개인키|\bwif\b|(?:\b|_)keypair`)
-	aboutSeeds  = regexp.MustCompile(`(?i)seed[ _-]?(?:phrase|words?|key)|\bseed(?:\s*[:=]|\s+is\b)|mnemonic|recovery[ _-]?(?:phrase|words)|secret[ _-]?phrase|助记词|助記詞|恢复词|мнемон|сид[ -]?фраз`)
+	aboutKeys   = labelPattern(`(?i)(?:priv(?:ate)?|secret|wallet)[\s_-]{0,3}keys?(?:[^\w-]|_|-[^-]|$)|\bpk\b|` + walletKeyNames + `|` + privateKeyNames + `|приватн|\bwif\b|(?:\b|_)keypair`)
+	aboutSeeds  = labelPattern(`(?i)` + seedNames + `|seed[ _-]?(?:phrase|words?|key)|\bseed(?:\s*[:=]|\s+is\b)|mnemonic|recovery[ _-]?(?:phrase|words)|secret[ _-]?phrase|助记词|助記詞|恢复词|мнемон|сид[ -]?фраз`)
 	longHex     = regexp.MustCompile(`(?:0[xX])?[0-9a-fA-F]{64,}`)
 	longBase58  = regexp.MustCompile(`[1-9A-HJ-NP-Za-km-z]{51,}`)
 	byteArray   = regexp.MustCompile(`\[(?:\s*\d{1,3}\s*,){31,}\s*\d{1,3}\s*,?\s*\]`)
@@ -651,6 +745,10 @@ var fillers = map[string]bool{
 	"que": true, "los": true, "las": true, "por": true, "con": true, "para": true, "del": true, "como": true, "más": true, "les": true, "des": true, "une": true, "est": true, "pour": true, "dans": true, "qui": true, "pas": true, "avec": true, "não": true, "uma": true, "com": true, "der": true, "die": true, "das": true, "und": true, "ist": true, "nicht": true, "per": true, "che": true, "non": true, "della": true,
 }
 
+// seedParts has a part of every name in aboutSeeds.
+var seedParts = orPlainAll("seed", "mnemonic", "phrase", "recovery", "助", "恢复", "恢復", "復原", "种子", "種子", "мнемон", "сид", "фраз", "frase", "frasa", "palabras", "palavras", "wörter",
+	"フレーズ", "ニーモニック", "구문", "문구", "니모닉", "kurtarma", "gizli", "tohum", "cụm từ", "عبار", "كلمات")
+
 // contextSpans finds wallet keys and seed phrases that are secret only because
 // of the words around them.
 func contextSpans(text, lower string, run int) []span {
@@ -664,7 +762,7 @@ func contextSpans(text, lower string, run int) []span {
 			}
 		}
 	}
-	if containsAny(lower, []string{"seed", "mnemonic", "phrase", "recovery", "助", "恢复词", "мнемон", "сид"}) && aboutSeeds.MatchString(text) {
+	if containsAny(lower, seedParts) && aboutSeeds.MatchString(text) {
 		for _, w := range wordList.FindAllStringIndex(text, -1) {
 			// Prose has words that no seed phrase can contain. They end a phrase.
 			run, n := span{w[0], w[0]}, 0

@@ -59,16 +59,16 @@ func ibanSpans(text string) []span {
 
 const (
 	accountValue = `(\d+)` // where it starts, see accountAt
-	number       = `(?:[ \t]*(?:numbers?|num|no|nr|nº|n°|№)(?:\b|_)\.?)?`
+	number       = `(?:[ \t]*(?:numbers?|num|nomor|numara\p{L}*|số|رقم|no|nr|nº|n°|№)(?:\b|_)\.?)?`
 )
 
 var (
-	accountLabel = regexp.MustCompile(`(?i)(?:` + notInWord + `(?:bank[ _-]?(?:account|acct)` + number + `|(?:account|acct)[ _-]?(?:#|(?:numbers?|num|no|nr)(?:\b|_)\.?)|a/c` + number + `|(?:aba[ _-]?)?routing` + number + `|aba` + number + `|sort[ _-]?code|bsb|transit[ _-]?(?:numbers?|no\b\.?)|cuenta(?: bancaria| corriente)?|clabe|conta(?: corrente| bancária)|(?:numéro de )?compte(?: bancaire| courant)?|konto(?:nummer|-?nr\.?)?|р/с|к/с|расч[её]тн\p{L}+\s+сч[её]т\p{L}*|банковск\p{L}+\s+сч[её]т\p{L}*|лицев\p{L}+\s+сч[её]т\p{L}*|номер\s+сч[её]та)` +
-		`|(?:银行|收款|对公|开户|付款|打款|汇款|銀行|匯款)(?:账|帐|賬|帳)(?:户|号|戶|號)|(?:银行|储蓄|借记|信用)卡号?|(?:^|[^\p{Han}])卡号|口座(?:番号)?|계좌(?:\s?번호)?)` + whose + gives + verb + `?` + gives + accountValue)
+	accountLabel = labelPattern(`(?i)(?:` + notInWord + `(?:bank[ _-]?(?:account|acct)` + number + `|(?:account|acct)[ _-]?(?:#|(?:numbers?|num|no|nr)(?:\b|_)\.?)|a/c` + number + `|(?:aba[ _-]?)?routing` + number + `|aba` + number + `|sort[ _-]?code|bsb|transit[ _-]?(?:numbers?|no\b\.?)|cuenta(?: bancaria| corriente)?|clabe|conta(?: corrente| bancária)|(?:numéro de )?compte(?: bancaire| courant| d'épargne)?|konto(?:nummer|-?nr\.?)?|р/с|к/с|расч[её]тн\p{L}+\s+сч[её]т\p{L}*|банковск\p{L}+\s+сч[её]т\p{L}*|лицев\p{L}+\s+сч[её]т\p{L}*|номер\s+сч[её]та)` +
+		`|(?:银行|收款|对公|开户|付款|打款|汇款|銀行|匯款)(?:账|帐|賬|帳)(?:户|号|戶|號)|(?:银行|储蓄|借记|信用)卡号?|(?:^|[^\p{Han}])卡号|口座(?:番号)?|계좌(?:\s?번호)?|` + accountNames + `)` + whose + gives + verb + `?` + gives + accountValue)
 	// "Account" alone can be one of any service. Next to a bank, it is not, unless
 	// the word in front names another service.
-	accountPlain = regexp.MustCompile(`(?i)(?:(?:^|[^\p{L}\s])\s*|\n\s*|` + notInWord + `(?:my|our|your|his|her|their|the|this|new|old|to|from|of|in|into|and|beneficiary|savings?|checking|current|deposit|payee|company|business|usd|eur|gbp|наш|мой|на|minha|sua)[ \t]+|至|到|入|给|向|[我你您他她]的|(?:行|收款人|对方|客户)的|(?:我们|公司)的?|我)(?:account|acct|сч[её]т|conta|账号|帐号|账户|賬號|帳號)` + gives + verb + `?` + gives + accountValue)
-	aboutBanks   = regexp.MustCompile(`(?i)(?:\b|_)banks?(?:\b|_)|(?:\b|_)swift(?:\b|_)|(?:\b|_)bic(?:\b|_)|(?:\b|_)iban(?:\b|_)|routing|sort code|beneficiary|开户|開戶|银行|銀行|支行|工行|农行|建行|中行|招行|交行|банк|(?:\b|_)banco(?:\b|_)|(?:\b|_)banque(?:\b|_)`)
+	accountPlain = labelPattern(`(?i)(?:(?:^|[^\p{L}\s])\s*|\n\s*|` + notInWord + `(?:my|our|your|his|her|their|the|this|new|old|to|from|of|in|into|and|beneficiary|savings?|checking|current|deposit|payee|company|business|usd|eur|gbp|наш|мой|на|minha|sua|ke|vào|tới|đến|إلى|في)[ \t]+|至|到|入|给|向|[我你您他她]的|(?:行|收款人|对方|客户)的|(?:我们|公司)的?|我)(?:account|acct|сч[её]т|conta|tài khoản|hesap|hesabi\p{L}*|(?:ال|لل)?حساب(?:ي|ك)?|账号|帐号|账户|賬號|帳號)` + gives + verb + `?` + gives + accountValue)
+	aboutBanks   = labelPattern(`(?i)ngân hàng|(?:\b|_)banka(?:\b|_|si)|بنك|مصرف|(?:\b|_)banks?(?:\b|_)|(?:\b|_)swift(?:\b|_)|(?:\b|_)bic(?:\b|_)|(?:\b|_)iban(?:\b|_)|routing|sort code|beneficiary|开户|開戶|银行|銀行|支行|工行|农行|建行|中行|招行|交行|банк|(?:\b|_)banco(?:\b|_)|(?:\b|_)banque(?:\b|_)`)
 	numberOf     = regexp.MustCompile(`(?i)numbers?[ \t]+of[ \t]+\p{L}+s\b`) // "account number of guests"
 	// What begins like another group of the number, but is a date or an amount.
 	notGroup = regexp.MustCompile(`^(?:(?:19|20)\d\d[-/.]\d{1,2}[-/.]\d{1,2}(?:\D|$)|\d{1,2}-\d{1,2}-(?:19|20)\d\d(?:\D|$)|\d{1,2}[/.]\d{1,2}[/.]\d{2,4}|\d{1,2}:\d\d|\d+[.,]\d|\d+ ?[€$£¥₽年月元円원])`)
@@ -77,7 +77,7 @@ var (
 	currencyFirst = regexp.MustCompile(`^\d+ ?(?:[A-Z]{3,4}|[€$£¥₽]) ?\d+(?:[^\d-]|$)`)
 	routingLabel  = regexp.MustCompile(`(?i)routing|\baba\b`)
 	cardWithoutNo = regexp.MustCompile(`卡[^\p{Han}]*$`)
-	accountWords  = []string{"acc", "a/c", "aba", "routing", "sort", "bsb", "transit", "cuenta", "clabe", "conta", "compte", "konto", "р/с", "к/с", "сч", "账", "帐", "賬", "帳", "卡号", "银行卡", "储蓄卡", "借记卡", "信用卡", "口座", "계좌"}
+	accountWords  = orPlainAll("rek", "khoản", "stk", "số tk", "hesap", "hesab", "حساب", "acc", "a/c", "aba", "routing", "sort", "bsb", "transit", "cuenta", "clabe", "conta", "compte", "konto", "р/с", "к/с", "сч", "账", "帐", "賬", "帳", "卡号", "银行卡", "储蓄卡", "借记卡", "信用卡", "口座", "계좌")
 )
 
 func accountSpans(text, lower string) []span {
@@ -89,7 +89,8 @@ func accountSpans(text, lower string) []span {
 		for _, m := range re.FindAllStringSubmatchIndex(text, -1) {
 			label, size := text[m[0]:m[2]], 0
 			// "Compte d'utilisateur" is one of any service.
-			if strings.Contains(strings.ReplaceAll(strings.ToLower(label), "compte d'épargne", ""), "compte d'") {
+			words := strings.Join(strings.Fields(strings.ToLower(label)), " ")
+			if strings.Contains(strings.ReplaceAll(words, "compte d'épargne", ""), "compte d'") {
 				continue
 			}
 			if routingLabel.MatchString(label) {
@@ -176,11 +177,11 @@ var (
 	}
 
 	ssn      = regexp.MustCompile(`(?i)(?:\b|_)(?:ssn|social(?: security)?)` + number + whose + gives + verb + `?` + gives + `(\d{3}[ -]?\d{2}[ -]?\d{4})`)
-	passport = regexp.MustCompile(`(?i)(?:passports?|护照|護照|паспорт\p{L}*|pasaporte|passaporte|passeport|reisepass(?:nummer)?|パスポート|旅券|여권)` + number + `(?:号码?|號碼?|番号|\s?번호|\s+номер|\s+серия)?` + whose + gives + verb + `?` + gives + `(\d{4} \d{6}|\d{2} ?\d{2},?\s+номер:?\s+\d{6}|\d{2} \d{2} \d{6}|(?-i:[A-Za-z]{1,2} \d{6,8}|[A-Z0-9]{6,10}|[a-z]{1,3}\d{6,8}[a-z]?))`)
-	idLabel  = regexp.MustCompile(`(?i)(?:(?:\b|_)(?:national|identity|citizen)(?: (?:id|card|numbers?|no\b\.?)){1,3}|(?:\b|_)id card` + number + `|(?:\b|_)national insurance` + number + `|(?:\b|_)(?:driver(?:['\x60]?s|s')?|driving) licen[cs]e` + number + `|(?:\b|_)(?:dni|nie|nif|cpf|curp|nric|nino|hkid|aadhaar|aadhar|steuer-?id)(?:\b|_)` + number + `|(?:\b|_)codice fiscale|(?:\b|_)personalausweis(?:nummer)?|carte d['\x60]identité|documento de identidad|снилс|身份证(?:号码?)?|身分證(?:字號|號碼?)?|证件号码?|證件號碼?|驾驶证号?|マイナンバー|個人番号|주민등록번호|운전면허\s?번호)` +
+	passport = labelPattern(`(?i)(?:` + passportNames + `|passports?|护照|護照|паспорт\p{L}*|pasaporte|passaporte|passeport|reisepass(?:nummer)?|パスポート|旅券|여권)` + number + `(?:号码?|號碼?|番号|\s?번호|\s+номер|\s+серия)?` + whose + gives + verb + `?` + gives + `(\d{4} \d{6}|\d{2} ?\d{2},?\s+номер:?\s+\d{6}|\d{2} \d{2} \d{6}|(?-i:[A-Za-z]{1,2} \d{6,8}|[A-Z0-9]{6,10}|[a-z]{1,3}\d{6,8}[a-z]?))`)
+	idLabel  = labelPattern(`(?i)(?:` + idNames + `|(?:\b|_)(?:national|identity|citizen)(?: (?:id|card|numbers?|no\b\.?)){1,3}|(?:\b|_)id card` + number + `|(?:\b|_)national insurance` + number + `|(?:\b|_)(?:driver(?:['\x60]?s|s')?|driving) licen[cs]e` + number + `|(?:\b|_)(?:dni|nie|nif|cpf|curp|nric|nino|hkid|aadhaar|aadhar|steuer-?id)(?:\b|_)` + number + `|(?:\b|_)codice fiscale|(?:\b|_)personalausweis(?:nummer)?|carte d['\x60]identité|documento de identidad|снилс|身份证(?:号码?)?|身分證(?:字號|號碼?)?|证件号码?|證件號碼?|驾驶证号?|マイナンバー|個人番号|주민등록번호|운전면허\s?번호)` +
 		whose + gives + verb + `?` + gives + `((?-i:\d{4} \d{4} \d{4}|\d{3}-\d{3}-\d{3} \d{2}|[A-Z]{2} \d{2} \d{2} \d{2} [A-Z]|[a-z]{1,5}\d{4,}[a-z]?|\d{6,}[a-z]|[A-Z]{0,5}\d[\dA-Z.-]{3,20}[\dA-Z]))`)
 	pan     = regexp.MustCompile(`(?i)(?:\b|_)pan(?: card)?(?:\b|_)` + number + gives + verb + `?` + gives + `((?-i:[A-Z]{5}\d{4}[A-Z]))`) // tax number in India
-	idWords = []string{"ssn", "social", "pass", "pasaporte", "reisepass", "护照", "護照", "паспорт", "パスポート", "旅券", "여권", "national", "identi", "citizen", "id card", "licen", "dni", "nie", "nif", "cpf", "curp", "nric", "nino", "hkid", "aadha", "pan", "steuer", "codice", "personalausweis", "снилс", "身份", "身分", "证件", "證件", "驾驶", "マイナンバー", "個人番号", "주민", "면허"}
+	idWords = orPlainAll("pasaport", "paspor", "chiếu", "جواز", "ktp", "nik", "cccd", "cmnd", "cước", "chứng minh", "lái xe", "kimlik", "tckn", "nüfus", "ehliyet", "هوي", "قومي", "رخص", "قام", "ausweis", "führerschein", "cédula", "conduc", "condui", "carteira", "cnh", "rg:", "rg :", "rg n", "удостоверени", "免許", "ssn", "social", "pass", "pasaporte", "reisepass", "护照", "護照", "паспорт", "パスポート", "旅券", "여권", "national", "identi", "citizen", "id card", "licen", "dni", "nie", "nif", "cpf", "curp", "nric", "nino", "hkid", "aadha", "pan", "steuer", "codice", "personalausweis", "снилс", "身份", "身分", "证件", "證件", "驾驶", "マイナンバー", "個人番号", "주민", "면허")
 )
 
 func idSpans(text, lower string) []span {
@@ -203,7 +204,9 @@ func idSpans(text, lower string) []span {
 		return !isAlnumAt(text, m[len(m)-1]) && digits >= 4 && (digits >= 9 || !strings.Contains(v, ".")) && !counted.MatchString(text[m[len(m)-1]:]) && !notCode.MatchString(v)
 	}
 	for _, re := range []*regexp.Regexp{ssn, passport, idLabel, pan} {
-		found = append(found, valueSpans(text, re, valid)...)
+		for _, v := range valueSpans(text, re, valid) {
+			found = append(found, span{withLinked(text, v.start), v.end})
+		}
 	}
 	return found
 }

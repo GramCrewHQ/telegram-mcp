@@ -58,9 +58,22 @@ const gives = "(?:[\\s\"'`*_()\\[\\]<>|,#:=-]|是|为|為|は|が|는|은|→){0
 
 // whose is what a label can say before its value: "PIN (ATM)", "PIN for the
 // door is".
-const whose = `(?:[ \t]*\([^()\n]{1,20}\))?(?:[ \t]+(?:(?:for|of|on|de|del|do|da|für|der|от|для|pour)[ \t]+|d')[^\s:=]+(?:[ \t]+[^\s:=]+){0,4}?(?:[ \t]*[:=]|[ \t]+` + verb + `))?`
+const whose = `(?:[ \t]*\([^()\n]{1,20}\))?` + ofMine + `(?:[ \t]+(?:(?:for|of|on|de|del|do|da|für|der|от|для|pour|di|untuk|dari|của|cho|trên|من|لـ|في|على)[ \t]+|d')[^\s:=]+(?:[ \t]+[^\s:=]+){0,4}?(?:[ \t]*[:=]|[ \t]+` + verb + `)|(?:di|untuk|dari|cho|trên|من|في|على)[ \t]+[^\s:=]+(?:[ \t]+[^\s:=]+)?(?:[ \t]*[:=]|[ \t]+` + verb + `))?`
 
-const verb = `(?:(?:is|was|are|es|est|ist|lautet|é|это)(?:[ \t]+(?:now|still))?)`
+const verb = `(?:(?:is|was|are|es|est|ist|lautet|é|это|adalah|ialah|là|la|هو|هي)(?:[ \t]+(?:now|still))?)`
+
+var linked = regexp.MustCompile(`(?i)(?:^|[^\p{L}\d])(` + verb + `)$`)
+
+// withLinked moves the start of a value of letters and digits to the front of a
+// word such as "is" without a space behind it: "IS123456".
+func withLinked(text string, start int) int {
+	from := max(0, start-24)
+	if m := linked.FindStringSubmatchIndex(text[from:start]); m != nil {
+		word := text[from+m[2] : start]
+		return start - len(word) + strings.LastIndexAny(word, " \t") + 1 // only the "now" of "is now"
+	}
+	return start
+}
 
 // valueSpans finds the last group of re, unless more digits follow.
 func valueSpans(text string, re *regexp.Regexp, valid func(text string, m []int) bool) []span {
@@ -122,7 +135,7 @@ func isCard(digits []byte) bool {
 var cardLayouts = [][]int{{4, 4, 4, 4, 3}, {4, 4, 4, 4, 2}, {4, 4, 4, 4, 1}, {4, 4, 4, 4}, {4, 6, 5}, {4, 6, 4}, {6, 13}, {6, 10}, {8, 8}}
 
 // otherNumber is a label of a long number that is not a card.
-var otherNumber = regexp.MustCompile(`(?i)(?:(?:\b|_)(?:orders?|invoice|tracking|shipment|parcel|waybill|awb|ticket|booking|reservation|reference|ref|transaction|txn?|receipt|serial|phone|tel|mobile|imei|iccid|sku|isbn|barcode|ean|user|chat|u?id|promo|postal|coupon|discount|voucher|gift|referral|invite|invitation|zip|area|country|error|qr|pedido|commande|bestellung|sendung)|订单|訂單|单号|單號|运单|運單|快递|流水|编号|編號|发票|發票|优惠|優惠|折扣|邀请|邀請|промо|заказ\p{L}*|трек\p{L}*|накладн\p{L}*|注文|주문|송장)` +
+var otherNumber = labelPattern(`(?i)(?:(?:\b|_)(?:orders?|invoice|tracking|shipment|parcel|waybill|awb|ticket|booking|reservation|reference|ref|transaction|txn?|receipt|serial|phone|tel|mobile|imei|iccid|sku|isbn|barcode|ean|user|chat|u?id|promo|postal|coupon|discount|voucher|gift|referral|invite|invitation|zip|area|country|error|qr|pedido|commande|bestellung|sendung)|订单|訂單|单号|單號|运单|運單|快递|流水|编号|編號|发票|發票|优惠|優惠|折扣|邀请|邀請|промо|заказ\p{L}*|трек\p{L}*|накладн\p{L}*|注文|주문|송장|` + otherNumberNames + `)` +
 	`(?:'s\b)?(?:[\s_-]*(?:numbers?|num|no|nr|id|code|号码?|號碼?|番号|번호|номер|№|nº))?(?:\s+(?:is|was))?[\s"'.:=#№_()是为為-]*$`)
 
 // cardWord near the number means that it pays for the order.
@@ -282,24 +295,24 @@ var fullDate = regexp.MustCompile(`^[/-](?:\d\d|20\d\d)(?:[^\d]|$)`)
 const notInWord = `(?:^|[^\p{Latin}\p{Cyrillic}])`
 
 var (
-	cvv = regexp.MustCompile(`(?i)(?:` + notInWord + `(?:cvv2?|cvc2?|cvn2?)(?:\s?[/|]\s?(?:cvv2?|cvc2?|cvn2?))?(?:[\s_-]?(?:code|number|no\.?|码|碼))?|安全码|安全碼|セキュリティコード|보안\s?코드|security[ _-]?code|código de (?:seguridad|segurança)|code de sécurité|card verification (?:code|number|value))` +
+	cvv = labelPattern(`(?i)(?:` + notInWord + `(?:cvv2?|cvc2?|cvn2?)(?:\s?[/|]\s?(?:cvv2?|cvc2?|cvn2?))?(?:[\s_-]?(?:code|number|no\.?|码|碼))?|安全码|安全碼|セキュリティコード|보안\s?코드|security[ _-]?code|código de (?:seguridad|segurança)|code de sécurité|card verification (?:code|number|value)|` + cvvNames + `)` +
 		whose + gives + verb + `?` + gives + `(\d{3,4})`)
-	cvvLiterals = []string{"cvv", "cvc", "cvn", "安全码", "安全碼", "セキュリティ", "보안", "security", "seguran", "segurid", "sécurité", "card ver"}
+	cvvLiterals = orPlainAll("keamanan", "mã bảo mật", "mã an toàn", "güvenlik", "أمان", "امان", "prüfnummer", "безопасности", "cvv", "cvc", "cvn", "安全码", "安全碼", "セキュリティ", "보안", "security", "seguran", "segurid", "sécurité", "card ver")
 
 	// Groups: words before the label, the label, "code", words after it, what
 	// stands before the value, the value.
-	pin = regexp.MustCompile(`(?i)(?:` + notInWord + `|_)(pin|пин|暗証|핀)([\s_-]{0,2}(?:code|number|no\.?|码|碼|код\p{L}*|番号|コード|번호|nummer)|code|码|碼)?` +
+	pin = labelPattern(`(?i)(?:` + notInWord + `|_)(pin(?:'(?:im|in|iniz|imiz)|ku|mu)?|пин|暗証|핀|` + pinNames + `)([\s_-]{0,2}(?:code|number|no\.?|码|碼|код\p{L}*|番号|コード|번호|nummer|kod(?:unuz|um|u)?|numara\p{L}*)|code|码|碼)?` +
 		`(` + whose + `)(` + gives + `(?:(?:` + verb + `|to|->)` + gives + `)?)(\d{4,8})`)
-	pinLiterals = []string{"pin", "пин", "暗証", "핀"}
+	pinLiterals = []string{"mã truy", "ma truy", "pin", "пин", "暗証", "핀", "السري", "التعريف"}
 
 	// A pin on a map or a board, or of a chip.
 	otherPin = regexp.MustCompile(`(?i)(?:\b(?:map|location|drop(?:ped)?|gpio|push|hair|bowling|lapel|safety)(?:\s+a)?|地图|地圖|图钉)[\s_-]*$`)
 	// What only follows a noun. "Pin to 1234" is an order.
-	pinTold = regexp.MustCompile(`(?i)[:=是为為は→]|->|[ \t]-[ \t]|\b(?:is|was|es|est|ist)\b|é|это`)
+	pinTold = regexp.MustCompile(`(?i)[:=是为為は→]|->|[ \t]-[ \t]|\b(?:is|was|es|est|ist|adalah|la)\b|là|é|это|هو|هي`)
 	// Whose PIN it is, or what for. A possessive must be close to it: in "our
 	// channel please pin 2026", it belongs to something else.
 	pinOf = regexp.MustCompile(`(?i)(?:\b|_)(?:card|bank|atm|sim|i?phone|telegram|debit|credit|account|login|unlock|door|wallet|app|device|lock|safe|tarjeta|cartão|carte|karte)(?:\b|_)|卡|银行|銀行|手机|手機|支付|取款|карт|банк|カード|카드`)
-	pinMy = regexp.MustCompile(`(?i)(?:(?:\b|_)(?:my|your|his|her|our|their|mi|tu|su|meu|mon|ma|mein)(?:[\s_-]+[\p{L}\d]+)?|` + pinOf.String() + `|我的?|你的?|мой)[\s_'s-]*$`)
+	pinMy = regexp.MustCompile(`(?i)(?:(?:\b|_)(?:my|your|his|her|our|their|mi|tu|su|meu|mon|ma|mein)(?:[\s_-]+[\p{L}\d]+)?|` + pinOf.String() + `|我的?|你的?|мой|(?:\b|_)(?:kode|mã|ma)|رمز|رقم)[\s_'s-]*$`)
 )
 
 // "1234 is your PIN"
@@ -312,19 +325,20 @@ var (
 
 // isPIN tells a PIN from a verb, a place and a postcode.
 func isPIN(text string, m []int) bool {
-	group := func(i int) string { return text[m[2*i]:m[2*i+1]] }
+	group := func(i int) string { return text[max(0, m[2*i]):max(0, m[2*i+1])] }
 	front := before(text, m[2])
 	whose := group(3)
-	if otherPin.MatchString(front) || strings.Contains(strings.ToLower(whose), " map") {
+	if otherPin.MatchString(front) || strings.Contains(strings.ToLower(whose), " map") || strings.HasPrefix(strings.ToLower(whose), " api ") {
 		return false
 	}
 	v := group(5)
-	noun := group(1) == "PIN" || group(1)[0] >= utf8.RuneSelf || m[4] >= 0 || pinTold.MatchString(whose+group(4))
+	pin := strings.EqualFold(group(1)[:min(3, len(group(1)))], "pin") // and not "暗証" or "mã truy cập"
+	noun := strings.HasPrefix(group(1), "PIN") || !pin || m[4] >= 0 || pinTold.MatchString(whose+group(4))
 	switch {
 	case !noun && !pinMy.MatchString(front):
 		return false
 	// In India, PIN is the postcode. It has six digits and ends an address.
-	case len(v) == 6 && group(1)[0] < utf8.RuneSelf && !strings.ContainsAny(whose+group(4), "码碼") && !pinMy.MatchString(front) && !pinOf.MatchString(front+whose) &&
+	case len(v) == 6 && pin && !strings.ContainsAny(whose+group(4), "码碼") && !strings.Contains(strings.ToLower(group(2)), "kod") && !pinMy.MatchString(front) && !pinOf.MatchString(front+whose) &&
 		(m[4] >= 0 && !strings.ContainsAny(group(2), "码碼") || m[4] < 0 && strings.ContainsFunc(front, isWordRune)):
 		return false
 	}
@@ -334,12 +348,12 @@ func isPIN(text string, m []int) bool {
 }
 
 var (
-	backupLabel = regexp.MustCompile(`(?i)(?:backup|back-up|recovery|emergency|scratch)[ _-]?(?:verification[ _-]?|login[ _-]?)?codes?|备用(?:验证)?码|備用(?:驗證)?碼|备份码|備份碼|恢复(?:代)?码|恢復(?:代)?碼|救援码|резервны\p{L}+\s+код\p{L}*|код\p{L}*\s+восстановления` +
+	backupLabel = labelPattern(`(?i)(?:` + backupNames + `)|(?:backup|back-up|recovery|emergency|scratch)[ _-]?(?:verification[ _-]?|login[ _-]?)?codes?|备用(?:验证)?码|備用(?:驗證)?碼|备份码|備份碼|恢复(?:代)?码|恢復(?:代)?碼|救援码|резервны\p{L}+\s+код\p{L}*|код\p{L}*\s+восстановления` +
 		`|códigos? de (?:respaldo|recuperación|recuperação|backup|reserva)|codes? de (?:secours|récupération)|(?:backup|ersatz|wiederherstellungs)-?codes?|(?:バックアップ|リカバリー|復旧)\s?コード|(?:백업|복구)\s?코드`)
-	backupLiterals = []string{"backup", "back-up", "recovery", "emergency", "scratch", "备用", "備用", "备份", "備份", "恢复", "恢復", "救援", "резервн", "восстановлен", "códigos de", "código de", "codes de", "code de", "ersatz", "wiederherstellung", "コード", "코드"}
+	backupLiterals = orPlainAll("cadangan", "pemulihan", "dự phòng", "khôi phục", "sao lưu", "yedek", "kurtarma", "استرداد", "استعادة", "احتياطي", "復原", "还原", "notfall", "backup", "back-up", "recovery", "emergency", "scratch", "备用", "備用", "备份", "備份", "恢复", "恢復", "救援", "резервн", "восстановлен", "códigos de", "código de", "codes de", "code de", "ersatz", "wiederherstellung", "コード", "코드")
 
 	// Words may stand between the label and the codes if they end like this.
-	backupIntro = regexp.MustCompile(`(?i)[:=\n]|\b(?:are|is|son|sont|sind)\b|是|为|為|は`)
+	backupIntro = regexp.MustCompile(`(?i)[:=\n]|\b(?:are|is|son|sont|sind|adalah|la)\b|là|هي|是|为|為|は`)
 	backupFor   = regexp.MustCompile(`(?i)^[ \t]+for((?:[ \t]+[a-z]\w*){1,3})[ \t]`)
 	// The codes may also come first.
 	backupFirst = regexp.MustCompile(`([A-Za-z0-9-]*\d[A-Za-z0-9-]*(?:(?:[ ,;\t\n]|、|和|\band\b|\bor\b|\b\d{1,2}[.)])+[A-Za-z0-9-]*\d[A-Za-z0-9-]*)*)\s*(?:\b(?:are|is)(?:\s+\w+){0,2}\s+|(?:这是|是|為|为)\S{0,12})$`)
@@ -499,29 +513,48 @@ func groupsAlike(code string) int {
 }
 
 // Codes that are used once, as websites send them.
-const oneTimeCode = `(?:(?:verification|verify|confirmation|security|login|log-in|sign-?in|access|auth|authentication|authorization|activation|one[- ]time|sms|2fa|two-factor|mfa)[ _-]?code|(?:verification|one[- ]time|sms|2fa|two-factor|mfa)[ _-]?(?:pin|password|passcode)|(?:\b|_)otp(?:[ _-]?code)?(?:\b|_)` +
+const oneTimeCode = `(?:(?:verification|verify|confirmation|security|login|log-in|sign-?in|access|auth|authentication|authorization|activation|one[- ]time|sms|2fa|two-factor|mfa)[ _-]?code|(?:verification|one[- ]time|sms|2fa|two-factor|mfa)[ _-]?(?:pin|password|passcode)|(?:\b|_)otp(?:[ _-]?(?:code|number))?(?:\b|_)` +
 	`|(?:\b|_)(?:2fa|mfa)(?:\b|_)|(?:\b|_)(?:apple id|telegram|whatsapp(?: business)?|google|steam(?: guard)?|facebook|instagram|discord|signal|microsoft|amazon|paypal) code|验证码|驗證碼|校验码|校驗碼|动态码|動態碼|动态密码|登录码|登錄碼|登入碼|确认码|確認碼|код\s+(?:для\s+(?:входа|подтверждения|авторизации)|подтверждения|доступа|входа|авторизации|безопасности)|проверочный\s+код` +
-	`|código de (?:verificación|verificação|confirmación|confirmação|acceso|acesso|seguridad|segurança)|code de (?:vérification|confirmation|sécurité|validation|connexion)|code d'(?:accès|authentification|activation|identification|autorisation)|(?:bestätigungs|verifizierungs|sicherheits|anmelde)code|(?:認証|確認)(?:コード|番号)|ワンタイムパスワード|인증\s?(?:번호|코드)|확인\s?코드)`
+	`|código de (?:verificación|verificação|confirmación|confirmação|acceso|acesso|seguridad|segurança)|code de (?:vérification|confirmation|sécurité|validation|connexion)|code d'(?:accès|authentification|activation|identification|autorisation)|(?:bestätigungs|verifizierungs|sicherheits|anmelde)code|` + codeNames + `|(?:認証|確認)(?:コード|番号)|ワンタイムパスワード|인증\s?(?:번호|코드)|확인\s?코드)`
+
+// itIs stands behind a code: "1234 is your code".
+const itIs = `(?:\b|_)(?:is|as|es|est|ist|adalah|la)(?:\b|_)|(?:l\x{e0}|هو|هي|это|é)(?:[\s:"'*]|$)`
+
+// services are names that people also write in small letters.
+const services = `google|gmail|whatsapp|wa|telegram|facebook|fb|instagram|ig|tiktok|twitter|discord|apple|microsoft|amazon|paypal|binance|signal|line|bank|zalo|momo|shopee|grab|gojek|tokopedia|dana|ovo`
 
 const oneTimeValue = `(\d{3}[ -]\d{3}|\d{4}[ -]\d{4}|\d{4,8})`
 
 var (
-	codeAfter = regexp.MustCompile(`(?i)` + oneTimeCode + whose + gives + verb + `?` + gives + `(?:[A-Z]{1,2}-)?` + oneTimeValue)
+	codeAfter = labelPattern(`(?i)` + oneTimeCode + whose + gives + verb + `?` + gives + `(?:[A-Z]{1,2}-)?` + oneTimeValue)
+	// "Kode verifikasi Google: 1234"
+	codeService = labelPattern(`(?i)` + oneTimeCode + `((?:[ \t]+(?:(?-i:\p{Lu})|\p{Arabic}|` + services + `)[\p{L}\d.&'-]*){1,2})(?:[ \t]*[:=]|[ \t]+` + verb + `)[ \t"'*]*` + oneTimeValue)
 	// "Your Uber code is 1234"
 	codeYours = regexp.MustCompile(`(?i)(?:(?:\b|_)(?:your|tu|su|seu|votre|ihr|dein)|ваш)((?:[ \t]+(?:\d{1,2}[ -]digit|\p{L}[\p{L}\d.&'-]*)){0,3}?[ \t]+(?:code|código|код))(?:[ \t]*:|[ \t]+` + verb + `[ \t]*:?)[ \t]*(?:[A-Z]{1,2}-)?` + oneTimeValue)
+	// The same where "your" stands behind: "Kode WhatsApp Anda: 1234"
+	codeOfMine = labelPattern(`(?i)(?:` + notInWord + `(?:kode|mã)|رمز|كود)((?:[ \t]+\p{L}[\p{L}\d.&'-]*){1,3}?)[ \t]+(?:anda|kamu|của[ \t]+(?:bạn|quý khách)|(?:ال)?خاص[ةه]?[ \t]+بك)` + gives + verb + `?` + gives + oneTimeValue)
+	// "WhatsApp kodunuz: 1234", and "1234 doğrulama kodunuz"
+	codeTurkish      = labelPattern(`(?i)((?:\p{L}[\p{L}\d.&'-]*[ \t]+){1,3})kodunuz(?:dur)?[ \t]*:?[ \t]*` + oneTimeValue)
+	codeTurkishFirst = labelPattern(`(?i)(?:^|[^\d.,:/-])` + oneTimeValue + `[ \t,:-]{1,3}((?:\p{L}[\p{L}\d.&'-]*[ \t]+){1,4}?)kodunuz`)
 	// "Use code 1234 to sign in"
 	codeUse = regexp.MustCompile(`(?i)(?:(?:\b|_)(?:code|use|enter)|код)[ \t]+(?:[A-Z]{1,2}-)?` + oneTimeValue + `[ \t]+(?:to[ \t]+(?:log|sign[ -]?in|verify|confirm)|для[ \t]+(?:входа|подтверждения|авторизации))`)
 	// "Code: 1234. Don't tell anyone", in Russian
 	codeSecret = regexp.MustCompile(`(?i)никому[^\n\d]{0,40}код\p{L}*[ \t:]{1,3}` + oneTimeValue + `|код[ \t:]{1,3}` + oneTimeValue + `[ \t.,!-]{1,4}никому`)
 	// "1234 is your Example code"
-	codeFirst = regexp.MustCompile(`(?i)(?:^|[^\d.,:/-]|(?-i:(?:^|[^A-Za-z0-9-])[A-Z]{1,2}-))` + oneTimeValue + `[\s"'*]*(?:(?:\b|_)(?:is|as|es|est|ist)(?:\b|_)|是|为|為|это|é|[ \t]-[ \t]|\()(?:((?:[^\n\d.!?]|\d{1,2}[ -]?(?:digit|位|значн)){0,32}?` + oneTimeCode + `)|([ \t]*(?:(?:\b|_)(?:your|tu|su|seu|votre|ihr)|ваш)(?:[ \t]+(?:\d{1,2}[ -]digit|\p{L}[\p{L}\d.&'-]*)){0,3}?[ \t]+(?:code(?:\b|_)|código|код)))`)
+	codeFirst = labelPattern(`(?i)(?:^|[^\d.,:/-]|(?-i:(?:^|[^A-Za-z0-9-])[A-Z]{1,2}-))` + oneTimeValue + `[\s"'*]*(?:` + itIs + `|是|为|為|[ \t]-[ \t]|\()(?:((?:[^\n\d.!?]|\d{1,2}[ -]?(?:digit|位|значн)){0,32}?` + oneTimeCode + `)|([ \t]*(?:(?:\b|_)(?:your|tu|su|seu|votre|ihr)|ваш)(?:[ \t]+(?:\d{1,2}[ -]digit|\p{L}[\p{L}\d.&'-]*)){0,3}?[ \t]+(?:code(?:\b|_)|código|код)))`)
 	// "Your code is 1234 lines long"
 	counted = regexp.MustCompile(`(?i)^[ \t]*(?:%|(?:lines?|times?|days?|years?|hours?|users?|people|visitors?|items?|files?|bytes?|characters?|errors?|warnings?|guests?|followers?|ms|sec(?:ond)?s?|min(?:ute)?s?)\b)`)
 
 	// Codes that no website sends to sign in, besides otherNumber.
-	otherCode = regexp.MustCompile(`(?i)(?:\b|_)(?:pin|promotion(?:al)?|member(?:ship)?|student|employee|customer|partner|affiliate|product|source|status|exit|http|response|item|colou?r|room|branch|post(?:al|code)?|tax|hs|naics|sort|bank|swift|team|class|course|lot|batch|model|version|style|dress|game|friend|station|airport|stock|short|meeting|registration|repair|fault|warranty|part|size|school|paint)(?:\b|_)`)
+	otherCode = labelPattern(`(?i)(?:` + otherCodeNames + `)|(?:\b|_)(?:pin|promotion(?:al)?|member(?:ship)?|student|employee|customer|partner|affiliate|product|source|status|exit|http|response|item|colou?r|room|branch|post(?:al|code)?|tax|hs|naics|sort|bank|swift|team|class|course|lot|batch|model|version|style|dress|game|friend|station|airport|stock|short|meeting|registration|repair|fault|warranty|part|size|school|paint)(?:\b|_)`)
 
-	oneTimeLiterals = []string{"code", "otp", "password", "passcode", "pin", "码", "碼", "код", "código", "コード", "番号", "パスワード", "인증", "확인", "动态", "verification", "verify", "2fa", "mfa", "enter ", "use "}
+	// "Mã OTP giao dịch" is a code for a transaction, not its number.
+	sureCode = labelPattern(`(?i)(?:\b|_)otp(?:\b|_)|verifikasi|xác (?:minh|nhận|thực)|doğrulama|تحقق`)
+	// What a one-time code can have besides the name of a service.
+	codeFor   = labelPattern(`(?i)bank|transa\p{L}*|giao dịch`)
+	aboutCode = labelPattern(`(?i)(?:^|[^\p{L}])(?:request|session|error|status|expir\p{L}*|valid\p{L}*|date|time|length|id|lỗi|hata|kesalahan)(?:[^\p{L}]|$)|خط[أا]`)
+
+	oneTimeLiterals = append(orPlainAll("kode", "mã xác", "mã otp", "mã đăng", "mã kích", "mã bảo", "của bạn", "của quý khách", "kod", "رمز", "كود", "kullanimlik", "einmal", "코드", "code", "otp", "password", "passcode", "pin", "码", "碼", "код", "código", "コード", "番号", "パスワード", "인증", "확인", "动态", "verification", "verify", "2fa", "mfa", "enter ", "use "), "mã")
 )
 
 func oneTimeCodeSpans(text, lower string) []span {
@@ -535,6 +568,17 @@ func oneTimeCodeSpans(text, lower string) []span {
 		return number(text, m) && !isOtherCode(text[m[2]:m[3]])
 	})...)
 	found = append(found, valueSpans(text, codeUse, nil)...)
+	found = append(found, valueSpans(text, codeService, func(text string, m []int) bool {
+		return number(text, m) && !aboutCode.MatchString(text[m[2]:m[3]]) && !isOtherCode(codeFor.ReplaceAllString(text[m[2]:m[3]], ""))
+	})...)
+	for _, re := range []*regexp.Regexp{codeOfMine, codeTurkish} {
+		found = append(found, valueSpans(text, re, func(text string, m []int) bool { return number(text, m) && !isOtherCode(text[m[2]:m[3]]) })...)
+	}
+	for _, m := range codeTurkishFirst.FindAllStringSubmatchIndex(text, -1) {
+		if !isOtherCode(text[m[4]:m[5]]) {
+			found = append(found, span{m[2], m[3]})
+		}
+	}
 	for _, m := range codeSecret.FindAllStringSubmatchIndex(text, -1) {
 		found = append(found, span{max(m[2], m[4]), max(m[3], m[5])})
 	}
@@ -552,5 +596,5 @@ func oneTimeCodeSpans(text, lower string) []span {
 }
 
 func isOtherCode(label string) bool {
-	return otherNumber.MatchString(label) || otherCode.MatchString(label)
+	return (otherNumber.MatchString(label) || otherCode.MatchString(label)) && !sureCode.MatchString(label)
 }
