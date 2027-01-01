@@ -159,6 +159,32 @@ func TestSearchCannotGuessASecret(t *testing.T) {
 	}
 }
 
+// A hit would confirm a guess: a card number has only so many digits left once
+// its beginning is known, and a PIN only 10,000 values.
+func TestSearchCannotGuessCardsCodesAndKeys(t *testing.T) {
+	s, st, _, set := setupFilters(t)
+	set(safety.DefaultFilters())
+	seed := "bachelor unaware original angle hour undo scrub buddy float author december jeans"
+	wif := "L45JmNizQ9bSb6Vx91khgvYwFD97" + "22n5b87GXnsiiQGXgeqNkW2p"
+	fill(t, st,
+		store.Message{Text: "lunch card 4242" + " 4242 4242 4242 exp 12/29 cvv 987"},
+		store.Message{Text: "lunch PIN: 4821"},
+		store.Message{Text: "lunch backup codes: 1234-5678 8765-4321"},
+		store.Message{Text: seed},
+		store.Message{Text: "lunch " + wif},
+		store.Message{Text: "see you at noon", SenderName: "Ann PIN: 7395"},
+	)
+	for query, want := range map[string]int{
+		"4242": 0, "card 4242": 0, "12/29": 0, "987": 0, "cvv 987": 0, "4821": 0, "PIN 48": 0, "1234": 0, "5678": 0, "codes 8765": 0, "7395": 0, "739": 0, "noon 7395": 0, "noon ann": 1,
+		"bachelor": 0, "jeans": 0, "unaware original": 0, wif[:6]: 0, wif: 0,
+		"lunch": 4, "cvv": 1, "PIN": 2, "backup codes": 1,
+	} {
+		if text, _ := call(t, s, "search_messages", map[string]any{"query": query}); !strings.HasPrefix(text, fmt.Sprintf("%d match(es)", want)) {
+			t.Errorf("%q: want %d\n%s", query, want, text)
+		}
+	}
+}
+
 // The words after the eighth are ignored for every message alike.
 func TestALongQueryFindsRedactedMessagesToo(t *testing.T) {
 	s, st, _ := setup(t)

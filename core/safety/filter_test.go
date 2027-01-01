@@ -15,6 +15,27 @@ const (
 	hex64   = hex32 + "fedcba9876543210fedcba9876543210"
 	pemBody = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7VJTUt9Us8cKj\nMzEfYyjiWA4R4/M2bS1GB4t7NXp98C3SC6dVMvDuictGeurT8jNbvJZHtCSuYEvu"
 	words12 = "abandon ability able about above absent absorb abstract absurd abuse access accident"
+
+	// Seed phrases with a valid checksum, unlike words12.
+	seed12 = "bachelor unaware original angle hour undo scrub buddy float author december jeans"
+	seed15 = "rebel hope combine artwork bean sugar vanish trash mandate frozen matter rubber seat bunker swarm"
+	seed18 = "wait cat boy six adapt harvest put point detail expect family coach someone effort dismiss outside elegant spawn"
+	seed21 = "useful joke boy symbol trigger traffic once benefit jealous coast brick leaf cement save warrior crane craft nuclear cage win render"
+	seed24 = "leisure can trumpet kitten cannon amateur office often head drift claim immune cute grant summer foot acid depth frame share refuse laundry miracle else"
+
+	// Wallet keys with a valid checksum.
+	wif       = "L45JmNizQ9bSb6Vx91khgvYwFD97" + "22n5b87GXnsiiQGXgeqNkW2p"
+	wifLong   = "5KNNF8e9vjGxeBJtTjmLe94A7qyD" + "EpytLWhqqDCwmGhDqtKBm9A"
+	wifTest   = "cUSJEHiqqDHhkXyDXRZq4F3zsSSW" + "gUsmfAFjeDLEDWvXwPwNXasf"
+	wifDoge   = "QVUDvDXyem5ZpctzjHbVa9PYiFAg" + "4autUNoBKRGZSkst8ao28Eoz"
+	extended  = "xprv9s21ZrQH143K46U6PvrwmTwpiApUFDeyfpZF4YbPm66CqVwgb" + "qhnzjrs9xJCZWXMKgqDCmKr7v5KfoQZ2fnqfEHdRD3BrcTWaQtv5ujnmLv"
+	extendedZ = "zprvAWgYBBk7JR8GkgrL4eSCBe8q477N8TdyW3bgdLPAX6qxwha97" + "A2vEsB9CNDNZKqC8y4phiWy3EnRSNdgU4csFheq9tS32S6V7s2Cs2cCGcz"
+	xpub      = "xpub661MyMwAqRbcGaYZVxPx8btZGCexegNq33Uqrw11KRdBiJGq9P23YYBM1DKy19a1SGdfNrcBbq4nBt9tkZWpiVZYWVVnCEeMVanvqC5nXF2"
+
+	oneWord = "action action action action action action action action action action action action"
+
+	visa  = "4242" + " 4242 4242 " + "4242"
+	visa1 = "42424242" + "42424242"
 )
 
 func pem(kind string) string {
@@ -134,6 +155,171 @@ var secretSamples = map[string]struct {
 	"wif":             {"private key: 5KJvsngHeMpm884wtkJNzQGaCErckhHJBG" + "Fsvd3VyK5qMZXj3hS", []string{"5KJvs", "Xj3hS"}},
 	"byte array":      {"keypair [" + strings.Repeat("12, ", 63) + "34]", []string{"12, 12"}},
 
+	"seed alone":         {seed12, []string{"bachelor", "jeans"}},
+	"seed of zeros":      {strings.Repeat("abandon ", 11) + "about", []string{"abandon", "about"}},
+	"seed 15":            {seed15, []string{"rebel", "swarm"}},
+	"seed 18":            {seed18, []string{"wait", "spawn"}},
+	"seed 21":            {seed21, []string{"useful", "render"}},
+	"seed 24":            {seed24, []string{"leisure", "miracle else"}},
+	"seed in capitals":   {strings.ToUpper(seed12), []string{"BACHELOR", "JEANS"}},
+	"seed on lines":      {strings.ReplaceAll(seed12, " ", "\n"), []string{"bachelor", "jeans"}},
+	"seed with commas":   {strings.ReplaceAll(seed12, " ", "， "), []string{"bachelor", "jeans"}},
+	"seed in an array":   {`["` + strings.ReplaceAll(seed12, " ", `","`) + `"]`, []string{"bachelor", "jeans"}},
+	"seed with numbers":  {"1. bachelor\n2. unaware\n3. original\n4. angle\n5. hour\n6. undo\n7. scrub\n8. buddy\n9. float\n10. author\n11. december\n12. jeans", []string{"bachelor", "jeans"}},
+	"seed in a sentence": {"the new wallet " + seed12 + " keep this safe", []string{"bachelor", "jeans"}},
+	"two seeds":          {seed12 + "\n" + seed15, []string{"bachelor", "jeans", "rebel", "swarm"}},
+	"wif alone":          {wif, []string{wif[:9], wif[43:]}},
+	"wif uncompressed":   {wifLong, []string{wifLong[:9], wifLong[43:]}},
+	"wif testnet":        {wifTest, []string{wifTest[:9], wifTest[43:]}},
+	"wif dogecoin":       {wifDoge, []string{wifDoge[:9], wifDoge[43:]}},
+	"extended key":       {extended, []string{extended[:12], extended[99:]}},
+	"extended key zprv":  {extendedZ, []string{extendedZ[:12], extendedZ[99:]}},
+
+	"card":               {visa, []string{"4242"}},
+	"card in one":        {visa1, []string{"4242"}},
+	"card with dashes":   {strings.ReplaceAll(visa, " ", "-"), []string{"4242"}},
+	"card with dots":     {strings.ReplaceAll(visa, " ", "."), []string{"4242"}},
+	"card with no-break": {strings.ReplaceAll(visa, " ", "\u00a0"), []string{"4242"}},
+	"card in full width": {"４２４２ ４２４２ ４２４２ ４２４２", []string{"４２４２"}},
+	"card labeled":       {"card number: " + visa1, []string{"4242"}},
+	"card chinese":       {"卡号" + visa1 + "，谢谢", []string{"4242"}},
+	"card glued":         {"card" + visa1 + "exp1229", []string{"4242", "1229"}},
+	"card of an order":   {"order 77 card " + visa1, []string{"4242"}},
+	"two cards":          {visa + " 5555" + " 5555 5555 4444", []string{"4242", "5555", "4444"}},
+	"amex":               {"3714 " + "496353 98407", []string{"3714", "98407"}},
+	"diners":             {"3056 930902 5904", []string{"3056", "5904"}},
+	"unionpay 19":        {"6222 0212 3456 7890 102", []string{"6222", "7890", "102"}},
+	"unionpay 6-13":      {"622202 1234567890102", []string{"622202", "90102"}},
+	"jcb":                {"35301113" + "33300000", []string{"3530"}},
+	"discover":           {"60111111" + "11111117", []string{"6011"}},
+	"mir":                {"2200 1234 5678 9019", []string{"2200", "9019"}},
+	"mastercard 2":       {"22230031" + "22003222", []string{"2223"}},
+
+	"card with the rest":     {visa + " exp 12/29 cvv 123", []string{"4242", "12/29", "123"}},
+	"card without labels":    {visa + " 12/29 123", []string{"4242", "12/29", "123"}},
+	"card with pipes":        {visa1 + "|12|2029|123", []string{"4242", "12|2029", "123"}},
+	"card with slashes":      {visa1 + "/12/29/123", []string{"4242", "12/29", "123"}},
+	"card with colons":       {visa1 + ":12:29:123", []string{"4242", "12:29", "123"}},
+	"card, semicolons":       {visa1 + ";12;2029;123", []string{"4242", "12;2029", "123"}},
+	"card, underscores":      {strings.ReplaceAll(visa, " ", "_"), []string{"4242"}},
+	"cvv on the back":        {"the cvv on the back is 123", []string{"123"}},
+	"pin now":                {"The new PIN is now 4821", []string{"4821"}},
+	"pin of a flat":          {"the pin for apartment 12 is 4821", []string{"4821"}},
+	"backup code for":        {"backup code for instagram 12345678", []string{"12345678"}},
+	"backup codes ticked":    {"backup codes:\n[ ] 1234-5678\n[x] 8765-4321", []string{"1234", "4321"}},
+	"backup codes, named":    {"Backup codes:\nGoogle: 1234 5678\nGitHub: a1b2c-3d4e5", []string{"1234", "a1b2c"}},
+	"card, plain and code":   {visa + " EXP 1229 123", []string{"4242", "1229", "123"}},
+	"card, year first":       {visa + " 2029-12 123", []string{"4242", "2029-12", "123"}},
+	"card, code is":          {visa + ", security code is 123", []string{"4242", "123"}},
+	"card in csv":            {"1001," + visa1 + ",12/29,123", []string{"4242", "12/29", "123"}},
+	"card with an id":        {"card_id " + visa1 + " 12/29 123", []string{"4242", "12/29", "123"}},
+	"card of a booking":      {"booking " + visa1 + " exp 12/29 cvv 123", []string{"4242", "12/29", "123"}},
+	"cvv2 or cvv":            {"CVV2345", []string{"2345"}},
+	"backup codes, 1、":       {"备用码：\n1、1234-5678\n2、8765-4321", []string{"1234", "4321"}},
+	"backup codes, 1)":       {"backup codes:\n1) 1234-5678\n2)8765-4321\n3)1357-2468", []string{"1234", "4321", "2468"}},
+	"backup codes, ①":        {"备用码：\n① 1234-5678\n② 8765-4321", []string{"1234", "4321"}},
+	"backup codes, keycaps":  {"backup codes:\n1️⃣ 1234-5678\n2️⃣ 8765-4321", []string{"1234", "4321"}},
+	"backup codes, 1 -":      {"backup codes:\n1 - 1234-5678\n2 - 8765-4321", []string{"1234", "4321"}},
+	"backup codes, code 1:":  {"backup codes:\nCode 1: 1234-5678\nCode 2: 8765-4321", []string{"1234", "4321"}},
+	"backup codes, &":        {"backup codes: 1234-5678 & 8765-4321", []string{"1234", "4321"}},
+	"card, code in ()":       {visa + " exp 12/29 (123)", []string{"4242", "12/29", "123"}},
+	"card, all glued":        {"卡号" + visa1 + "有效期12/29CVV123", []string{"4242", "12/29", "123"}},
+	"card, year, month":      {visa1 + ",2029,12,123", []string{"4242", "2029", "12,", "123"}},
+	"card and pin":           {visa + "\npin 4821", []string{"4242", "4821"}},
+	"card, month name, code": {visa + " expires Dec 2029 123", []string{"4242", "2029", "123"}},
+	"card, 、":                {visa + "、12/29、123", []string{"4242", "12/29", "123"}},
+	"card, date in ()":       {visa + " (12/29) 123", []string{"4242", "12/29", "123"}},
+	"card json, short year":  {`{"number":"` + visa1 + `","exp_month":12,"exp_year":29,"cvc":"123"}`, []string{"4242", "29", "123"}},
+	"card in csv, short id":  {"1," + visa1 + ",12/29,123", []string{"4242", "12/29", "123"}},
+	"card numbered":          {"1." + visa1, []string{"4242"}},
+	"card numbered CC":       {"CC01 " + visa, []string{"4242"}},
+	"card numbered VISA":     {"VISA01 " + visa, []string{"4242"}},
+	"card for an order":      {"card for order: " + visa1, []string{"4242"}},
+	"cvv (3 digits)":         {"CVV (3 digits): 123", []string{"123"}},
+	"pin of six, heading":    {"Card details:\nPIN: 482193", []string{"482193"}},
+	"pin of six, chinese":    {"取款 PIN码：482193", []string{"482193"}},
+	"pin of six, russian":    {"пин-код: 482193", []string{"482193"}},
+	"pin of six, japanese":   {"暗証番号は482193です", []string{"482193"}},
+	"pin, dash":              {"pin — 4821", []string{"4821"}},
+	"pin (atm)":              {"PIN (ATM): 4821", []string{"4821"}},
+	"backup codes, ~~":       {"backup codes:\n1234-5678\n~~8765-4321~~\n1357-2468", []string{"1234", "4321", "2468"}},
+	"backup codes, ☐":        {"backup codes:\n☐ 1234-5678\n☑ 8765-4321\n☐ 2468-1357", []string{"1234", "4321", "2468"}},
+	"backup codes, 2FA:":     {"Backup codes:\nAWS 2FA: 1234-5678\n1Password: 8765-4321\nGitHub: 1357-2468", []string{"1234", "4321", "2468"}},
+	"backup codes, and":      {"1234-5678 and 8765-4321 are my backup codes", []string{"1234", "4321"}},
+	"backup codes, 、":        {"1234-5678、8765-4321 是我的备用码", []string{"1234", "4321"}},
+	"backup codes, 2 first":  {"1. 1234-5678\n2. 8765-4321\nare my backup codes", []string{"1234", "4321"}},
+	"backup codes, google":   {"Keep these backup codes somewhere safe. Each code can only be used once.\n\n1. 1234 5678\n2. 8765 4321", []string{"1234", "4321"}},
+	"backup codes, 3-3":      {"backup codes:\n123 456\n789 012", []string{"123", "789"}},
+	"backup codes, abcd":     {"backup codes:\nabcd-efgh\nijkl-mnop\nqrst-uvwx", []string{"abcd", "ijkl", "uvwx"}},
+	"backup codes, drive":    {"backup codes for Google Drive 1234-5678", []string{"1234", "5678"}},
+	"seed in columns":        {strings.ReplaceAll(seed12, " ", "                        "), []string{"bachelor", "jeans"}},
+	"backup codes, unused":   {"backup codes:\n1234-5678 (unused)\n8765-4321 (used in May)\n1357-2468", []string{"1234", "4321", "2468"}},
+	"card on lines":          {"Ann Example\n" + visa + "\n12/29\n123", []string{"4242", "12/29", "123"}},
+	"card, code first":       {visa + "\n123\n12/2029", []string{"4242", "12/2029", "123"}},
+	"card, spaced expiry":    {visa + " 12 29 123", []string{"4242", "12 29", "123"}},
+	"card, name between":     {visa + "\nAnn Example\nvalid thru: 12/29\nsecurity code: 123", []string{"4242", "12/29", "123"}},
+	"card, month by name":    {visa + ", expires Dec 2029", []string{"4242", "2029"}},
+	"card, plain expiry":     {visa + " exp: 1229", []string{"4242", "1229"}},
+	"card, all chinese":      {"卡号：" + visa + "，有效期：12/29，安全码：123", []string{"4242", "12/29", "123"}},
+	"card, chinese date":     {"卡号：" + visa + " 有效期2029年12月", []string{"4242", "2029"}},
+	"card, russian":          {"карта " + visa + " срок 12/29 код 123", []string{"4242", "12/29", "123"}},
+	"card, details first":    {"cvv 123, exp 12/29, " + visa, []string{"4242", "12/29", "123"}},
+	"card as json":           {`{"number":"` + visa1 + `","exp_month":12,"exp_year":2029,"cvc":"123"}`, []string{"4242", "2029", "123"}},
+
+	"cvv":          {"CVV: 123", []string{"123"}},
+	"cvv of four":  {"cvv2 is 1234", []string{"1234"}},
+	"cvc":          {"cvc=123", []string{"123"}},
+	"cvv/cvc":      {"CVV/CVC - 123", []string{"123"}},
+	"cvv glued":    {"cvv123", []string{"123"}},
+	"cvv code":     {"my cvv code: 123", []string{"123"}},
+	"cvv json":     {`{"cvv": "123"}`, []string{"123"}},
+	"cvv chinese":  {"安全码是123", []string{"123"}},
+	"cvv russian":  {"код CVV: 123", []string{"123"}},
+	"cvv japanese": {"セキュリティコード：123", []string{"123"}},
+
+	"pin":               {"PIN: 4821", []string{"4821"}},
+	"pin code":          {"my pin code is 4821", []string{"4821"}},
+	"pin, no colon":     {"PIN 4821", []string{"4821"}},
+	"pin of mine":       {"my pin 4821", []string{"4821"}},
+	"pin in a sentence": {"the pin is 4821, don't tell", []string{"4821"}},
+	"pin for the door":  {"The PIN for the front door is 4821", []string{"4821"}},
+	"pin changed":       {"I changed my pin to 4821", []string{"4821"}},
+	"pin of six":        {"card pin: 482193", []string{"482193"}},
+	"pin number":        {"pin number 4821", []string{"4821"}},
+	"pin variable":      {"CARD_PIN=4821", []string{"4821"}},
+	"pin json":          {`{"pin":"4821"}`, []string{"4821"}},
+	"pin chinese":       {"PIN码：4821", []string{"4821"}},
+	"pin chinese mine":  {"我的PIN是4821", []string{"4821"}},
+	"pin russian":       {"пин-код: 4821", []string{"4821"}},
+	"pin russian short": {"мой пин 4821", []string{"4821"}},
+	"pin spanish":       {"el PIN de la tarjeta es 4821", []string{"4821"}},
+	"pin portuguese":    {"o PIN do cartão é 4821", []string{"4821"}},
+	"pin french":        {"mon code PIN est 4821", []string{"4821"}},
+	"pin japanese":      {"暗証番号は4821です", []string{"4821"}},
+	"pin korean":        {"핀번호: 4821", []string{"4821"}},
+
+	"backup codes":            {"backup codes: 1234-5678 8765-4321", []string{"1234", "5678", "8765", "4321"}},
+	"backup codes, no colon":  {"backup codes 1234-5678 8765-4321", []string{"1234", "4321"}},
+	"backup codes of google":  {"Google backup codes\n1. 1234 5678\n2. 8765 4321\n3. 1357 2468", []string{"1234", "5678", "8765", "4321", "1357", "2468"}},
+	"backup codes of github":  {"Here are my recovery codes for GitHub:\n\na1b2c-3d4e5\nabcde-fabcd\n12345-67890", []string{"a1b2c", "abcde", "67890"}},
+	"backup codes, one word":  {"recovery codes:\nabcdefgh\na1b2c3d4\nqwertyui\nx9y8z7w6", []string{"abcdefgh", "a1b2", "qwertyui", "x9y8"}},
+	"backup codes, used":      {"backup codes:\n✅ 1234-5678 (used)\n- 8765-4321", []string{"1234", "4321"}},
+	"backup codes, commas":    {"2FA backup codes are 12345678, 87654321 and 13572468", []string{"1234", "4321", "2468"}},
+	"backup codes, after":     {"1234-5678 8765-4321 are my backup codes", []string{"1234", "4321"}},
+	"backup codes, letters":   {"backup code: abcd-efgh-ijkl-mnop", []string{"abcd", "mnop"}},
+	"backup codes, json":      {`{"backup_codes":["a1b2c3d4","e5f6g7h8"]}`, []string{"a1b2", "g7h8"}},
+	"backup codes chinese":    {"备用码：1234-5678 8765-4321", []string{"1234", "4321"}},
+	"backup codes chinese 2":  {"谷歌备用验证码\n1234 5678\n8765 4321", []string{"1234", "4321"}},
+	"backup codes, tradition": {"備用碼 12345678、87654321", []string{"1234", "4321"}},
+	"backup codes restore":    {"恢复码是a1b2c-3d4e5", []string{"a1b2c", "3d4e5"}},
+	"backup codes russian":    {"Резервные коды: 1234-5678 8765-4321", []string{"1234", "4321"}},
+	"backup codes spanish":    {"códigos de respaldo: 1234-5678 8765-4321", []string{"1234", "4321"}},
+	"backup codes portuguese": {"códigos de recuperação: 1234-5678 8765-4321", []string{"1234", "4321"}},
+	"backup codes french":     {"codes de secours : 1234-5678 8765-4321", []string{"1234", "4321"}},
+	"backup codes german":     {"Wiederherstellungscodes: 1234-5678 8765-4321", []string{"1234", "4321"}},
+	"backup codes japanese":   {"バックアップコード：1234-5678 8765-4321", []string{"1234", "4321"}},
+	"backup codes korean":     {"백업 코드: 1234-5678 8765-4321", []string{"1234", "4321"}},
+
 	"zero width":  {"gh\u200bp_" + alnum20 + "\u2060" + alnum20, []string{alnum20}},
 	"full width":  {"ＰＡＳＳＷＯＲＤ＝hunter", []string{"hunter"}},
 	"two in text": {"glpat" + "-" + alnum20 + " and PASSWORD=hunter", []string{alnum20, "hunter"}},
@@ -215,6 +401,36 @@ func TestRedactionKeepsTheRest(t *testing.T) {
 		"数据库密码是abc12345，明天见":                                "数据库密码是[redacted secret]明天见",
 		"Authorization: Bearer abc.def-123\nAccept: */*":    "Authorization: Bearer [redacted secret]\nAccept: */*",
 		"Привет! PASSWORD=hunter 👍":                         "Привет! PASSWORD=[redacted secret] 👍",
+		"seed phrase: ábaco abdomen abeja árbol bebé bambú ñandú koala lápiz miércoles océano café":                                                             "seed phrase: [redacted secret]",
+		"seed phrase: a\u0301baco abdomen abeja a\u0301rbol bebe\u0301 bambu\u0301 n\u0303andu\u0301 koala la\u0301piz mie\u0301rcoles oce\u0301ano cafe\u0301": "seed phrase: [redacted secret]",
+		"mnemonic: éblouir abeille écharpe ébène acajou élève fumée météore neveu poésie sirène étoile":                                                         "mnemonic: [redacted secret]",
+		"mnemonic: titubante nanometro elmo ottimo munto profumo alce espresso volatile febbre mogio aspro":                                                     "mnemonic: [redacted secret]",
+		seed12: "[redacted secret]",
+		seed24: "[redacted secret]",
+		"Hi team, this is it:\n" + seed12 + "\nThe rest is in the safe.": "Hi team, this is it:\n[redacted secret]\nThe rest is in the safe.",
+		wif:                         "[redacted secret]",
+		extended:                    "[redacted secret]",
+		"to " + wif + ", thanks":    "to [redacted secret], thanks",
+		visa + " exp 12/29 cvv 123": "[redacted secret] exp [redacted secret] cvv [redacted secret]",
+		"card number: " + visa1 + ", 20 USD on 2026-12-31":    "card number: [redacted secret], 20 USD on 2026-12-31",
+		visa + ", expected delivery 12/29, promo code 1234":   "[redacted secret], expected delivery 12/29, promo code 1234",
+		visa + " on 2026-12-31":                               "[redacted secret] on 2026-12-31",
+		visa + " 2026-12-31":                                  "[redacted secret] 2026-12-31",
+		visa + "\nOrder code: 4821":                           "[redacted secret]\nOrder code: 4821",
+		oneWord:                                               "[redacted secret]",
+		visa + " pay 2500 USD before 31/12/2026":              "[redacted secret] pay 2500 USD before 31/12/2026",
+		"CVV: 123":                                            "CVV: [redacted secret]",
+		"PIN: 4821":                                           "PIN: [redacted secret]",
+		"my pin code is 4821":                                 "my pin code is [redacted secret]",
+		"PIN for card *1234: 4821":                            "PIN for card *1234: [redacted secret]",
+		"backup codes: 1234-5678\nPhone: 4155552671":          "backup codes: [redacted secret]\nPhone: 4155552671",
+		"PIN: 482193":                                         "PIN: [redacted secret]",
+		`{"pin":"482193"}`:                                    `{"pin":"[redacted secret]"}`,
+		"PIN 1111 PIN 2222":                                   "PIN [redacted secret] PIN [redacted secret]",
+		"backup codes: 1234-5678 8765-4321":                   "backup codes: [redacted secret]",
+		"backup codes: 1234-5678 8765-4321\nMeeting at 10:30": "backup codes: [redacted secret]\nMeeting at 10:30",
+		"备用码：1234-5678 8765-4321，明天见":                         "备用码：[redacted secret]，明天见",
+		"backup codes: 1234-5678, 8765-4321. Order 12345678 is on its way": "backup codes: [redacted secret]. Order 12345678 is on its way",
 	} {
 		if got := DefaultFilters().Apply(in); got.Text != want {
 			t.Errorf("%q:\n got %q\nwant %q", in, got.Text, want)
@@ -249,6 +465,66 @@ func TestOrdinaryTextHasNoSecrets(t *testing.T) {
 		if got := DefaultFilters().Apply(s); got.Secrets != 0 || got.Text != s {
 			t.Errorf("%q became %q", s, got.Text)
 		}
+	}
+}
+
+// The new kinds look like many harmless things.
+func TestNumbersAndWordsThatAreNoSecrets(t *testing.T) {
+	for _, s := range []string{
+		// Words: ordinary English, and a seed phrase with a wrong checksum.
+		"We will meet again next week and then decide what the team should do about the new office, the lease and the move",
+		"please bring fresh fruit, milk, rice, sugar, butter, bread, cheese, salad, fish, chicken, onion and an orange",
+		words12, strings.Replace(seed12, "jeans", "jelly", 1), strings.Join(strings.Fields(seed12)[:11], " "),
+		"Nunca compartas tu seed phrase con nadie, porque quien tenga las palabras puede mover todos los fondos para siempre", "Ne partagez jamais votre seed phrase avec personne, même avec notre équipe, pour éviter toute perte définitive",
+		strings.Repeat("buy ", 40), strings.Repeat("word ", 40),
+
+		// Keys: a wrong checksum, and what is public.
+		wif[:51] + "q", "1" + wifLong, "1" + extended, extended[:110] + "w", xpub, "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa", "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq", "0xdAC17F958D2ee523a2206206994597C13D831ec7",
+		"TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t", "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", "EQDtFpEwcFAEcRe5mLVh2N6C0x-_hJEM7W61_JLnSF74p4q2",
+		"5VERv8NMvzbJMEkV8xnrLkEaWRtSz9CosKDYjCJjBRnbJLgp8uirBgmQpjKhoR4tjF3ZpRzrFmBV6UjKdiSZkQUW", "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWWU",
+		"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl ann@example",
+		hex64, "0x" + hex64, strings.ToUpper(hex64), "13be592", hex32 + "01234567", "commit 4242424242424242abcdef0123456789abcdef01", "02" + hex64,
+
+		// Long numbers that are not cards: a wrong check digit, prefix or length, or a name.
+		"4242 4242 4242 4241", "42424242" + "42424241", "1234567890123456", "9999 9999 9999 9995", "Order #42424242" + "42424242", "order no. 42345678" + "90123456", "订单号：42424242" + "42424242", "运单号 62220212" + "34567890102",
+		"заказ № 42424242" + "42424242", "Tracking number: 42424242" + "42424242", "invoice 42424242" + "42424242", "transaction id: 42424242" + "42424242", "user_id=42424242" + "42424242", "IMEI 37144963" + "5398407", "SF1234567890123", "1Z999AA10123456784", "9400 1000 0000 0000 0000 00",
+		"+1 415 555 2671", "+86 138 0013 8000", "+49 170 1234567, +49 170 7654321", "call +371449635398407", "call 4155552671 or 4155552672", "1735689600", "1735689600000", "1735689600000000", "1735689600000000000", "20261231235959",
+		"777000", "7234567890", "-1001234567890", "chat -1001234567890 user 5234567890", "https://t.me/c/1234567890/4242", "0.4242424242424242", "3.14159265358979323846", "192.168.100.200", "DE89 3704 0044 0532 0130 00", "EE38 2200 2210 2014 5685",
+		"550e8400-e29b-41d4-a716-446655440000", "2026-12-31 23:59:59", "meet 12/29 at 10", "expires 12/29", "valid until 12/2029", "4242", "ends in 4242", "**** 4242", "card ending 4242",
+
+		// CVV and PIN.
+		"CVV: 3 digits on the back", "CVV", "what is a CVV?", "never share your CVV: support won't ask", "CVE-2026-123", "CVV: 12345", "our CVR 123",
+		"pin this message", "Pin 3 messages", "please pin 2026 roadmap", "pin the message from 2025", "drop a pin at 1234 Main Street", "the pin on the map is 1234", "The pin on the Map is 4821", "In our channel please pin 2026 roadmap", "Ship it to our office in Karnataka, PIN: 560001", "backup codes expired, promo code: SAVE2026", "I lost my backup codes, my order is 12345678", "I lost my backup codes, my phone is 4155552671", "backup codes are 8-digit numbers", "9400 4242 4242 4242 4242 00", "Address: MG Road, Bengaluru\nPIN: 560001", "`packageManager` pin [#7490]", "backup codes for order 12345678", "price 0x4242424242424242", "$4242424242424242", "map pin 4821", "Map pin: 1234 Elm Street", "地图pin 1234", "drop pin is 1234 m away", "pin to 1234 Main Street", "GPIO pin 13", "pinned: 4821", "pinned 4821 messages", "spin: 4821", "pins: 1200",
+		"Bengaluru, Karnataka, PIN: 560001", "Pin code: 560001", "Karnataka PIN 560001", "PIN: 12", "PIN must be 4 digits", "pin it at 10:30", "PIN: 10:30", "I forgot my pin", "спин: 4821", "закрепи 4821", "pincushion 4821", "PIN entries: 2026", "置顶 2026 年计划", "PIN: 2026-12-31",
+
+		// Codes.
+		"promo code: SAVE20-2026", "优惠码：SAVE2026", "use code WELCOME100", "快递单号 SF1234567890123", "tracking 1234-5678 8765-4321", "coupon codes: ABCD-1234 EFGH-5678", "QR code 12345678", "zip codes: 12345 67890", "error codes: 1234 5678", "country codes 1234",
+		"Keep your backup codes in a safe place", "Download your backup codes before 2026-12-31", "I lost my backup codes. My order is 12345678", "I lost my backup codes\nOrder 12345678", "We have 10 backup codes, order 12345678 has shipped", "backup codes expired, order number: 12345678", "Recovery codes: see the manual", "backup codes?\n+65 81234567", "the backup code is in the repository", "your verification code is 123456", "验证码：123456", "备用码在哪里？", "备用机 12345678", "backup of 12345678 files", "recovery code handling in v2.10.3",
+	} {
+		if got := DefaultFilters().Apply(s); got.Secrets != 0 || got.Text != s {
+			t.Errorf("%q became %q", s, got.Text)
+		}
+	}
+}
+
+// Nothing tells a raw key of 64 hexadecimal digits from a transaction hash, so
+// it takes words to hide one.
+func TestHexKeysNeedALabel(t *testing.T) {
+	for _, s := range []string{"private key: " + hex64, "priv key 0x" + hex64, "私钥：" + hex64, "приватный ключ " + hex64, "PRIVATE_KEY=" + hex64} {
+		if got := DefaultFilters().Apply(s); got.Secrets != 1 || strings.Contains(got.Text, hex32) {
+			t.Errorf("%q became %q", s, got.Text)
+		}
+	}
+	for _, s := range []string{hex64, "0x" + hex64, "tx " + hex64, "here you go " + hex64} {
+		if got := DefaultFilters().Apply(s); got.Text != s {
+			t.Errorf("%q became %q", s, got.Text)
+		}
+	}
+}
+
+func TestSeedWords(t *testing.T) {
+	if len(seedWords) != 2048 || seedWords["abandon"] != 0 || seedWords["zoo"] != 2047 {
+		t.Errorf("%d words, abandon is %d and zoo %d", len(seedWords), seedWords["abandon"], seedWords["zoo"])
 	}
 }
 
@@ -310,6 +586,8 @@ func TestHostileTextIsCheap(t *testing.T) {
 	for _, unit := range []string{
 		"token:", "password=", "password:", "secret is ", "-----BEGIN PRIVATE KEY-----", "-----END PRIVATE KEY-----", "a://b:c", "postgres://u:p", "eyJa.", "sk-", "sk-a-",
 		"private key " + hex64[:63] + " ", "seed phrase abandon ", "Bearer a", "authorization:", "cookie:", "?token=", "&token=a", "password=[ ", "password: '", "secret:\n", "<token>", "x:y@", "--password ", "1. abandon ", "AKIA", "a", "\u200b", "\"", "\\\"", "password=\"",
+		"abandon\n", "zoo ", seed12 + " ", wif + " ", extended + " ", wif[:51] + "q ", "1", "1 ", "4242 ", visa + " ", visa1 + " ", visa + " 12/29 123\n", "1234567890123456 ", "a4", "cvv ", "cvv 123 ", "pin ", "PIN 4821 ", "pin for the door ", "exp ", "12/29 ",
+		"backup codes ", "backup codes:", "backup codes: 1234-5678 ", "backup codes abcdefgh ", "backup-code ", "backupcodes ", "backupcodes", "备用码:a", "备用码", "1234-5678 ", "abcdefgh ", "backup codes\n1. ",
 	} {
 		cost := func(size int) time.Duration {
 			s := strings.Repeat(unit, size/len(unit)+1)

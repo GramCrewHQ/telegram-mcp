@@ -9,9 +9,10 @@ import (
 	"unicode/utf8"
 )
 
-// This file finds credentials in text. Three kinds of evidence count: a shape
-// that only a key has (a prefix, a PEM block, a JWT), a place that holds a
-// credential (a URL, a header) and a name next to a value (PASSWORD=...).
+// This file finds credentials in text. Four kinds of evidence count: a shape
+// that only a key has (a prefix, a PEM block, a JWT), a checksum (see wallet.go
+// and codes.go), a place that holds a credential (a URL, a header) and a name
+// next to a value (PASSWORD=...).
 // Anything ambiguous, such as 64 hexadecimal digits, needs words around it that
 // say what it is, because transaction hashes and commits look the same.
 //
@@ -118,6 +119,11 @@ func secretSpans(text string) []span {
 	if containsAny(lower, nameParts) {
 		found = append(found, namedSpans(text)...)
 	}
+	if run >= 51 {
+		found = append(found, walletKeySpans(text)...)
+	}
+	found = append(found, seedSpans(text)...)
+	found = append(found, codeSpans(text, lower)...)
 	return append(found, contextSpans(text, lower, run)...)
 }
 
@@ -554,16 +560,18 @@ var (
 	longBase58  = regexp.MustCompile(`[1-9A-HJ-NP-Za-km-z]{51,}`)
 	byteArray   = regexp.MustCompile(`\[(?:\s*\d{1,3}\s*,){31,}\s*\d{1,3}\s*,?\s*\]`)
 	hashLabel   = regexp.MustCompile(`(?i)(?:tx|txn|txid|tx_?hash|hash|commit|sha-?\d*|digest|checksum|block|transaction|signature|sig|public[ _-]?key|pub[ _-]?key|address|交易|哈希|签名|公钥|地址)["')\]]*(?:[\s:=#(/"']|\bis\b|是|为)*$`)
-	wordList    = regexp.MustCompile(`(?:\d{1,2}[.):]?[ \t]*)?[A-Za-z]{3,8}(?:[\s,;.*•|/-]+(?:\d{1,2}[.):]?\s*)?[A-Za-z]{3,8}){11,}`)
-	word        = regexp.MustCompile(`[A-Za-z]+`)
+	wordList    = regexp.MustCompile(`(?:\d{1,2}[.):]?[ \t]*)?\p{Latin}{3,9}(?:[\s,;.*•|/-]+(?:\d{1,2}[.):]?\s*)?\p{Latin}{3,9}){11,}`)
+	word        = regexp.MustCompile(`\p{Latin}+`)
 	cloudToken  = regexp.MustCompile(`[\w-]{37,}`)
 	cloudSecret = regexp.MustCompile(`[A-Za-z0-9/+]{40,}`)
 )
 
-// fillers lists common words that are not in the BIP-39 list of seed words.
+// fillers lists common words that are in no BIP-39 list of seed words, of any
+// language with Latin letters.
 var fillers = map[string]bool{
 	"the": true, "and": true, "for": true, "your": true, "with": true, "are": true, "not": true, "from": true, "our": true, "was": true,
 	"has": true, "its": true, "but": true, "also": true, "please": true, "them": true, "been": true, "could": true, "which": true, "where": true,
+	"que": true, "los": true, "las": true, "por": true, "con": true, "para": true, "del": true, "como": true, "más": true, "les": true, "des": true, "une": true, "est": true, "pour": true, "dans": true, "qui": true, "pas": true, "avec": true, "não": true, "uma": true, "com": true, "der": true, "die": true, "das": true, "und": true, "ist": true, "nicht": true, "per": true, "che": true, "non": true, "della": true,
 }
 
 // contextSpans finds strings that are secret only because of the words around

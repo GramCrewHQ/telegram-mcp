@@ -78,12 +78,12 @@ func searchable(f safety.Filters, query string) func(store.Message) bool {
 	words := store.SearchWords(query)
 	only := safety.Filters{Secrets: true} // also behind a text that is hidden as a whole
 	return func(m store.Message) bool {
-		r := only.Apply(m.Text)
-		if r.Secrets == 0 {
+		r, from := only.Apply(m.Text), only.Apply(m.SenderName) // the search covers both
+		if r.Secrets+from.Secrets == 0 {
 			return true
 		}
 		// A word must not reach across a placeholder or match one.
-		text := strings.ToLower(strings.ReplaceAll(r.Text, safety.SecretPlaceholder, "\x00"))
+		text := strings.ToLower(strings.ReplaceAll(r.Text+"\x00"+from.Text, safety.SecretPlaceholder, "\x00"))
 		return !slices.ContainsFunc(words, func(w string) bool { return !strings.Contains(text, strings.ToLower(w)) })
 	}
 }
