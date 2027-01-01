@@ -14,12 +14,14 @@ import (
 	"unicode/utf8"
 )
 
-// A linear expression finds the same matches as regexp, in one pass over the text.
+// Go finds one match in linear time, but not all of them: for each, it can read
+// far ahead for a longer one that isn't there, such as a name of two words whose
+// second word is missing.
 //
-// It reads the text backwards first. For every place, that tells
+// A linear expression reads the text backwards first. For every place, that tells
 // with which instructions of the expression a match can still be reached. Then it
 // reads forwards from where a match can start, and takes the first way, in the
-// order of regexp, that leads to a match. Backwards, the
+// order of regexp, that leads to a match. So it never reads ahead. Backwards, the
 // instructions of a place are one state, and each step from a state is only worked
 // out once. That is faster than regexp, too.
 type linear struct {
@@ -125,7 +127,7 @@ func (l *linear) class(c rune) int {
 }
 
 // find yields what FindAllStringSubmatchIndex(text, -1) returns, one after the
-// other. The next one overwrites it.
+// other, since a list of 200,000 matches takes 50 MB. The next one overwrites it.
 func (l *linear) find(text string) iter.Seq[[]int] {
 	return func(yield func([]int) bool) {
 		r := l.read(text)

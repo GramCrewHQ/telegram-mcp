@@ -690,7 +690,7 @@ func (e *ends) closing(open int, escaped bool) (end int, closed bool) {
 	if escaped {
 		last = &e.strings[strings.IndexByte("\"'`", text[open])*2+1]
 	}
-	apostrophe := func(k int) bool { // it's
+	apostrophe := func(k int) bool { // it's, but don't read a long line for each name in it
 		return text[k] == '\'' && k-open < 256 && inWord(text, k)
 	}
 	// A quote inside the last string didn't close it, so what does is the same.

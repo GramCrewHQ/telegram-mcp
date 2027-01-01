@@ -700,6 +700,39 @@ func TestHostileTextIsCheap(t *testing.T) {
 	}
 }
 
+// Go finds one match in linear time. It can look far ahead for a longer one that
+// starts before, and do that again for the next match. Some of these only show it
+// with another end.
+func TestMatchesThatLookFarAheadAreCheap(t *testing.T) {
+	measuresTime(t)
+	word := strings.Repeat("q", 50)
+	for _, s := range []struct{ unit, tail string }{
+		{"şifrepwşifreключ", ""}, {"ключtoken", ""}, {"ключforcle密码", ""}, {"ключ密码", ""}, {"секретн密码", ""}, {"токен密码", ""}, {"ключtoken", " доступа: a1!b2"}, {"резервны备用码", ""}, {"код备用码", ""},
+		{"WIFI:WIFI:P:a;", ""}, {`WIFI:S\"a;WIFI:P:a;`, ""}, {"WIFI:P:aWIFI:S:b;", "P:a"}, {"mysql sshpass -p a ", ""}, {"sshpass -p mysql ", "-pa"}, {"nsec1" + word + "_", ""}, {"_xprv1" + word, ""}, {"nsec1" + word, "_sk1" + word},
+		{"?sk=a", ""}, {"1recovery code@", ":b"}, {`user{"`, ":b"}, {"中abanumara", ""}, {"passportNUMARA", "!"}, {"passport numaraABC", "!"}, {"pin kodunuz kod ", "1234"}, {"账号 4111111111111111 ", ""}, {`token anda\"`, "!"}, {`token anda\"`, `"`}, {`token='a`, "b'"}, {`token: \"a`, `\\"`}, {"pwd=abc123! OTP: 1234 ", ""},
+	} {
+		t.Run(s.unit+s.tail, func(t *testing.T) {
+			cost := func(size int) time.Duration {
+				text := strings.Repeat(s.unit, size/len(s.unit)+1) + s.tail
+				begin := time.Now()
+				redactSecrets(text, AllKinds)
+				return time.Since(begin)
+			}
+			for _, kb := range [][2]int{{4, 32}, {32, 700}} {
+				var small, large time.Duration
+				cheap := false
+				for i := 0; i < 4 && !cheap; i++ {
+					small, large = cost(kb[0]<<10), cost(kb[1]<<10)
+					cheap = large < time.Duration(3*kb[1]/kb[0])*max(small, time.Millisecond)
+				}
+				if !cheap {
+					t.Fatalf("%s for %d KB but %s for %d KB", small, kb[0], large, kb[1])
+				}
+			}
+		})
+	}
+}
+
 // Many names in front of one long word, or of a line with a long end: each of
 // them must not read it again. Quadratic work only shows in a long text here.
 func TestManyNamesAndALongEndAreCheap(t *testing.T) {
@@ -708,7 +741,7 @@ func TestManyNamesAndALongEndAreCheap(t *testing.T) {
 		front, tail string
 		kinds       Kinds
 	}{
-		{"cookie: a ", "}", 0}, {"authorization:", "'", 0}, {"cookie: a authorization: b ", "}", 0}, {"?sk=a", "?sk=a", 0}, {"?sk=a", "b", 0}, {"password: a ", " ", 0}, {"password:\n", " ", 0}, {"password: 'a ", " ", 0}, {"Passport:IS123456\n", "Passport:IS123456\n", IDs},
+		{"cookie: a ", "}", 0}, {"authorization:", "'", 0}, {"cookie: a authorization: b ", "}", 0}, {"?sk=a", "?sk=a", 0}, {"?sk=a", "b", 0}, {"password: a ", " ", 0}, {"password:\n", " ", 0}, {"password: 'a ", " ", 0}, {`""password":`, `""password":`, 0}, {"Passport:IS123456\n", "Passport:IS123456\n", IDs},
 	} {
 		t.Run(s.front+s.tail, func(t *testing.T) {
 			cost := func(size int) time.Duration {
