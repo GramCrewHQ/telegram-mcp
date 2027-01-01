@@ -45,7 +45,7 @@ func redactSecrets(s string, kinds Kinds) (string, int) {
 	done := 0
 	for _, f := range merged {
 		if at != nil {
-			f = span{at[f.start], at[f.end]}
+			f = span{int(at[f.start]), int(at[f.end])}
 		}
 		b.WriteString(s[done:f.start])
 		b.WriteString(SecretPlaceholder)
@@ -58,12 +58,12 @@ func redactSecrets(s string, kinds Kinds) (string, int) {
 // legible undoes what keyboards, autocorrect and invisible characters do to a
 // key, keeping its case. at[i] is where byte i of the result comes from in s;
 // nil means that both are the same.
-func legible(s string) (text string, at []int) {
+func legible(s string) (text string, at []int32) {
 	if !strings.ContainsFunc(s, func(r rune) bool { return r >= utf8.RuneSelf }) {
 		return s, nil
 	}
 	b := make([]byte, 0, len(s))
-	at = make([]int, 0, len(s)+1)
+	at = make([]int32, 0, len(s)+1)
 	composed := norm.NFC.IsNormalString(s)
 	for i := 0; i < len(s); {
 		if !composed { // letters whose accents are characters of their own
@@ -71,7 +71,7 @@ func legible(s string) (text string, at []int) {
 			if one := norm.NFC.String(s[i : i+max(n, 0)]); n > 0 && one != s[i:i+n] {
 				part, _ := legible(one) // in one piece, so it doesn't come back here
 				for k := range len(part) {
-					b, at = append(b, part[k]), append(at, i)
+					b, at = append(b, part[k]), append(at, int32(i))
 				}
 				i += n
 				continue
@@ -113,15 +113,18 @@ func legible(s string) (text string, at []int) {
 			}
 		}
 		if c >= 0 {
-			b, at = append(b, byte(c)), append(at, i)
+			b, at = append(b, byte(c)), append(at, int32(i))
 		} else {
 			for k := range n {
-				b, at = append(b, s[i+k]), append(at, i+k)
+				b, at = append(b, s[i+k]), append(at, int32(i+k))
 			}
 		}
 		i += n
 	}
-	return string(b), append(at, len(s))
+	if string(b) == s {
+		return s, nil
+	}
+	return string(b), append(at, int32(len(s)))
 }
 
 // secretSpans finds the secrets of these kinds. What looks like two kinds is
@@ -135,7 +138,7 @@ func secretSpans(text string, kinds Kinds) []span {
 		if kinds&p.kinds == 0 || run < p.run || !containsAny(lower, p.literals) {
 			continue
 		}
-		for _, m := range p.re.FindAllStringSubmatchIndex(text, -1) {
+		for m := range p.re.find(text) {
 			g := span{m[0], m[1]}
 			for i := 2; i < len(m); i += 2 {
 				if m[i] >= 0 {
@@ -184,8 +187,8 @@ func secretSpans(text string, kinds Kinds) []span {
 }
 
 var (
-	apiName, walletName     = labelPattern(`(?i)` + keyOfAPI), labelPattern(`(?i)` + keyOfWallet)
-	apiBefore, walletBefore = labelPattern(`(?i)` + keyOfAPI + toValue), labelPattern(`(?i)` + keyOfWallet + `[ _-]?(?:key|secret)?` + toValue)
+	apiName, walletName     = linearly(labelPattern(`(?i)` + keyOfAPI)), linearly(labelPattern(`(?i)` + keyOfWallet))
+	apiBefore, walletBefore = linearly(labelPattern(`(?i)` + keyOfAPI + toValue)), linearly(labelPattern(`(?i)` + keyOfWallet + `[ _-]?(?:key|secret)?` + toValue))
 )
 
 // toValue is all that may stand between the name of a key and its value.
@@ -239,12 +242,12 @@ type keyShape struct {
 	kinds    Kinds
 	run      int // needs a longestRun of this length, too
 	literals []string
-	re       *regexp.Regexp
+	re       *linear
 	valid    func(string) bool
 }
 
 func shape(re string, literals ...string) keyShape {
-	return keyShape{kinds: Keys, literals: literals, re: regexp.MustCompile(re)}
+	return keyShape{kinds: Keys, literals: literals, re: linearly(regexp.MustCompile(re))}
 }
 
 func (k keyShape) of(kinds Kinds) keyShape {
@@ -388,7 +391,7 @@ func literal(v string) bool {
 	return v != "" && !variable.MatchString(v) && !masked.MatchString(v)
 }
 
-var headerName = regexp.MustCompile(`(?i)(?:\b|_)(?:authorization|(?:set-)?cookie)\b(?:["'\\]{0,3}[ \t]*[:=][ \t]*["'\\]{0,3}|["'][ \t]*,[ \t]*["'])(?:(bearer|basic|token|bot|digest|api-?key|negotiate|ntlm|hmac|aws4-hmac-sha256)[ \t]+)?`)
+var headerName = linearly(regexp.MustCompile(`(?i)(?:\b|_)(?:authorization|(?:set-)?cookie)\b(?:["'\\]{0,3}[ \t]*[:=][ \t]*["'\\]{0,3}|["'][ \t]*,[ \t]*["'])(?:(bearer|basic|token|bot|digest|api-?key|negotiate|ntlm|hmac|aws4-hmac-sha256)[ \t]+)?`))
 
 // headerSpans finds the value of HTTP headers that carry a login.
 func headerSpans(text, lower string) []span {
@@ -398,7 +401,7 @@ func headerSpans(text, lower string) []span {
 	var found []span
 	e := ends{text: text}
 	taken := 0 // everything before is part of a value
-	for _, m := range headerName.FindAllStringSubmatchIndex(text, -1) {
+	for m := range headerName.find(text) {
 		if m[1] < taken {
 			continue
 		}
@@ -429,7 +432,7 @@ func headerSpans(text, lower string) []span {
 // credentialName matches the name of a credential, the rest of a longer name
 // and what stands between it and the value. The value is read separately: a
 // rejected one can hold the name of the next.
-var credentialName = labelPattern(`(?i)(?:` +
+var credentialName = linearly(labelPattern(`(?i)(?:` +
 	`(passwords?|passwd|passphrase|passcode|passwort|pwd|pass|\bpw\b|密码|密碼|口令|пароль|パスワード|비밀번호|` + passwordNames + `)` +
 	`|(seed[ _-]?(?:phrase|words)|mnemonic(?:[ _-]?phrase)?|(?:secret[ _-]?)?recovery[ _-]?phrase|助记词|助記詞)` +
 	`|((?:api|access|secret|private|auth|client|bot|webhook|encryption|signing|master|session|refresh|service|deploy|consumer|shared|license|bearer)[ _-]?(?:(?:secret|private)[ _-]?key|key|token|secret|hash)|` + walletKeyNames + `|` + privateKeyNames + `|` + apiKeyNames + `|` + keyNames + `|secret)` +
@@ -437,7 +440,7 @@ var credentialName = labelPattern(`(?i)(?:` +
 	`)([\w.-]*)(["'` + "`" + `*_\\)\]]{0,4})` + ofMine +
 	`(?:([ \t]*)(=>|:=|=|:)[ \t]*` + // assigned
 	`|([ \t]*(?:` + told + `)[ \t]*:?[ \t]*)` + // told
-	`|\s*)`) // or just next to each other
+	`|\s*)`)) // or just next to each other
 
 // told stands between a name and its value in a sentence. A value can begin with
 // the same letters, see isGlued. \x{e0} is à, which labelPattern doesn't make an
@@ -474,7 +477,7 @@ func namedSpans(text string, kinds Kinds) []span {
 	var found []span
 	e := ends{text: text}
 	taken := 0 // everything before is part of a value
-	for _, m := range credentialName.FindAllStringSubmatchIndex(text, -1) {
+	for m := range credentialName.find(text) {
 		if m[1] < taken {
 			continue
 		}
@@ -555,7 +558,7 @@ func namedSpans(text string, kinds Kinds) []span {
 		v, quotes := e.valueAt(from)
 		if v.start == v.end && m[16] >= 0 && !assigned { // on the next line, like after a heading
 			next := v.start + len(text[v.start:]) - len(strings.TrimLeft(text[v.start:], " \t\r\n"))
-			if v = (span{next, e.wordEnd(next)}); !e.blankBehind(v.end) || !passwordLike(text[v.start:v.end]) || strings.HasSuffix(text[v.start:v.end], ":") {
+			if v = (span{next, e.wordEnd(next)}); !e.blankBehind(v.end) || !e.passwordLike(v) || strings.HasSuffix(text[v.start:v.end], ":") {
 				continue
 			}
 			identifier = false
@@ -662,24 +665,52 @@ func (e *ends) valueAt(i int) (v span, quoted bool) {
 		open++
 	}
 	if open < len(text) && strings.IndexByte("\"'`", text[open]) >= 0 {
-		end := e.lineEnd(open)
-		for k := open + 1; k < end; k++ {
-			switch {
-			case text[k] == '\'' && k-open < 256 && inWord(text, k): // it's, but don't read a long line for each name in it
-			case text[k] == text[open]:
-				return span{open + 1, k}, true
-			case text[k] != '\\' || k+1 == end:
-			case open > i && text[k+1] == text[open]: // the closing quote is escaped, too
-				return span{open + 1, k}, true
-			default:
-				k++
-			}
+		end, closed := e.closing(open, open > i)
+		if closed {
+			return span{open + 1, end}, true
 		}
 		if end > open+1 {
 			return span{open + 1, end}, true // never closed: it may have spaces
 		}
 	}
 	return span{i, e.wordEnd(i)}, false
+}
+
+// quoted is a string whose quotes were looked for.
+type quoted struct {
+	span
+	closed bool
+}
+
+// closing returns where the string ends that opens at open, or the end of its
+// line if nothing closes it.
+func (e *ends) closing(open int, escaped bool) (end int, closed bool) {
+	text := e.text
+	last := &e.strings[strings.IndexByte("\"'`", text[open])*2]
+	if escaped {
+		last = &e.strings[strings.IndexByte("\"'`", text[open])*2+1]
+	}
+	apostrophe := func(k int) bool { // it's
+		return text[k] == '\'' && k-open < 256 && inWord(text, k)
+	}
+	// A quote inside the last string didn't close it, so what does is the same.
+	if last.start <= open && open < last.end && !(last.closed && apostrophe(last.end)) {
+		return last.end, last.closed
+	}
+	*last = quoted{span{open, e.lineEnd(open)}, false}
+	for k := open + 1; k < last.end; k++ {
+		switch {
+		case apostrophe(k):
+		case text[k] == text[open]:
+			last.end, last.closed = k, true
+		case text[k] != '\\' || k+1 == last.end:
+		case escaped && text[k+1] == text[open]: // the closing quote is escaped, too
+			last.end, last.closed = k, true
+		default:
+			k++
+		}
+	}
+	return last.end, last.closed
 }
 
 // inWord reports a letter or digit on both sides of i, except for Chinese,
@@ -698,7 +729,10 @@ type ends struct {
 	text                   string
 	word, line             span
 	parameter, blank       span
-	wordClosed, lineClosed span // the quotes and brackets at the end of a word and a line
+	wordClosed, lineClosed span      // the quotes and brackets at the end of a word and a line
+	signs                  span      // the word of passwordLike
+	lastURL, lastSign      int       // where the last :// and the last sign are in it
+	strings                [6]quoted // for each kind of quote, and for the escaped ones
 }
 
 func (e *ends) wordEnd(i int) int {
@@ -732,6 +766,21 @@ func (e *ends) withoutClosing(last *span, end int) int {
 	return last.start
 }
 
+// passwordLike is passwordLike(text[v.start:v.end]) for many v with the same end.
+func (e *ends) passwordLike(v span) bool {
+	if e.signs.end != v.end || v.start < e.signs.start {
+		word := e.text[v.start:v.end]
+		e.signs, e.lastURL, e.lastSign = v, v.start+strings.LastIndex(word, "://"), v.start+strings.LastIndexAny(word, notInWords)
+		if e.lastURL < v.start {
+			e.lastURL = -1
+		}
+		if e.lastSign < v.start {
+			e.lastSign = -1
+		}
+	}
+	return v.end-v.start >= 6 && e.lastURL < v.start && e.lastSign >= v.start
+}
+
 func (e *ends) find(last *span, i int, stop func(rune) bool) int {
 	if i < last.start || i > last.end || last.end == 0 {
 		n := strings.IndexFunc(e.text[i:], stop)
@@ -746,8 +795,8 @@ func (e *ends) find(last *span, i int, stop func(rune) bool) int {
 // Words that say what an otherwise ordinary string is.
 var (
 	// Not the first line of a PEM block, which is no wallet.
-	aboutKeys   = labelPattern(`(?i)(?:priv(?:ate)?|secret|wallet)[\s_-]{0,3}keys?(?:[^\w-]|_|-[^-]|$)|\bpk\b|` + walletKeyNames + `|` + privateKeyNames + `|приватн|\bwif\b|(?:\b|_)keypair`)
-	aboutSeeds  = labelPattern(`(?i)` + seedNames + `|seed[ _-]?(?:phrase|words?|key)|\bseed(?:\s*[:=]|\s+is\b)|mnemonic|recovery[ _-]?(?:phrase|words)|secret[ _-]?phrase|助记词|助記詞|恢复词|мнемон|сид[ -]?фраз`)
+	aboutKeys   = linearly(labelPattern(`(?i)(?:priv(?:ate)?|secret|wallet)[\s_-]{0,3}keys?(?:[^\w-]|_|-[^-]|$)|\bpk\b|` + walletKeyNames + `|` + privateKeyNames + `|приватн|\bwif\b|(?:\b|_)keypair`))
+	aboutSeeds  = linearly(labelPattern(`(?i)` + seedNames + `|seed[ _-]?(?:phrase|words?|key)|\bseed(?:\s*[:=]|\s+is\b)|mnemonic|recovery[ _-]?(?:phrase|words)|secret[ _-]?phrase|助记词|助記詞|恢复词|мнемон|сид[ -]?фраз`))
 	longHex     = regexp.MustCompile(`(?:0[xX])?[0-9a-fA-F]{64,}`)
 	longBase58  = regexp.MustCompile(`[1-9A-HJ-NP-Za-km-z]{51,}`)
 	byteArray   = regexp.MustCompile(`\[(?:\s*\d{1,3}\s*,){31,}\s*\d{1,3}\s*,?\s*\]`)

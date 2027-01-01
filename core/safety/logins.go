@@ -68,18 +68,18 @@ const (
 )
 
 var (
-	setupLabel = labelPattern(`(?i)(?:` + setupNames + `|(?:\b|_)(?:setup|set-up|secret|entry|authenticator|2fa|two-factor|totp|otp|mfa|security)[ _-]*(?:setup[ _-]*|secret[ _-]*)?(?:key|secret|code)|(?:\b|_)(?:totp|2fa|authenticator)(?:\b|_)|设置密钥|設定金鑰|(?:两步|二步|双重|两步骤|安全)?(?:验证|驗證)?(?:密钥|密鑰|金鑰)|ключ(?:\s+(?:настройки|безопасности))?|clave(?: de configuración| secreta)?|chave(?: de configuração| secreta)?|clé(?: de configuration| secrète)?|einrichtungsschlüssel|セットアップ\s?キー|설정\s?키)` +
-		whose + gives + verb + `?` + gives + setupKey)
+	setupLabel = linearly(labelPattern(`(?i)(?:` + setupNames + `|(?:\b|_)(?:setup|set-up|secret|entry|authenticator|2fa|two-factor|totp|otp|mfa|security)[ _-]*(?:setup[ _-]*|secret[ _-]*)?(?:key|secret|code)|(?:\b|_)(?:totp|2fa|authenticator)(?:\b|_)|设置密钥|設定金鑰|(?:两步|二步|双重|两步骤|安全)?(?:验证|驗證)?(?:密钥|密鑰|金鑰)|ключ(?:\s+(?:настройки|безопасности))?|clave(?: de configuración| secreta)?|chave(?: de configuração| secreta)?|clé(?: de configuration| secrète)?|einrichtungsschlüssel|セットアップ\s?キー|설정\s?키)` +
+		whose + gives + verb + `?` + gives + setupKey))
 	// "TOTP secret:", but not "2FA code" or "2FA will ..."
 	sureSetup     = regexp.MustCompile(`(?i)(?:totp|otp|2fa|mfa|two|authenticator|步).*(?:key|secret|钥|鑰).*[:=]\s*$`)
 	unspoken      = regexp.MustCompile(`(?:^|[ -])[^aeiouy -]+(?:[ -]|$)`)
 	anyKey        = regexp.MustCompile(`(?i)secret|` + keyNames)
 	setupLiterals = append(orPlainAll("kunci", "khóa", "khoá", "anahtar", "مفتاح", "totp", "2fa", "authenticator", "key", "secret", "code", "密钥", "密鑰", "金鑰", "ключ", "clave", "chave", "clé:", "clé de c", "clé sec", "schlüssel", "キー", "키"), "clé")
 
-	loginPair    = regexp.MustCompile(email + `(?:[:;|]|[ \t]+[/|][ \t]*|[ \t]*[/|][ \t]+|[ \t]+:[ \t]+)(\S{1,256})`)
-	loginLabeled = regexp.MustCompile(`(?i)(?:` + notInWord + `(?:login|log-in|user(?:name)?|account|acct|e-?mail|usuario|usuário|compte|konto|benutzer)|账号|帐号|賬號|帳號|账户|用户名|邮箱|логин|почта|アカウント|계정)[ \t]*[:=]?[ \t]*[^\s/|:;,]+[ \t]*[:/|][ \t]*(\S{1,256})`)
+	loginPair    = linearly(regexp.MustCompile(email + `(?:[:;|]|[ \t]+[/|][ \t]*|[ \t]*[/|][ \t]+|[ \t]+:[ \t]+)(\S{1,256})`))
+	loginLabeled = linearly(regexp.MustCompile(`(?i)(?:` + notInWord + `(?:login|log-in|user(?:name)?|account|acct|e-?mail|usuario|usuário|compte|konto|benutzer)|账号|帐号|賬號|帳號|账户|用户名|邮箱|логин|почта|アカウント|계정)[ \t]*[:=]?[ \t]*[^\s/|:;,]+[ \t]*[:/|][ \t]*(\S{1,256})`))
 
-	signInLink = regexp.MustCompile(`(?i)https?://[^\s<>"]*?(?:magic|log-?in|sign-?in|reset|invit|verif|confirm|activat)[^\s<>"]*`)
+	signInLink = linearly(regexp.MustCompile(`(?i)https?://[^\s<>"]*?(?:magic|log-?in|sign-?in|reset|invit|verif|confirm|activat)[^\s<>"]*`))
 	linkToken  = regexp.MustCompile(`(?:[\w-]|%[0-9A-Fa-f]{2}){16,}`)
 	escaped    = regexp.MustCompile(`%[0-9A-Fa-f]{2}`)
 	publicPart = regexp.MustCompile(`/(?:commits?|tree|blob|tx|block)/$`)
@@ -94,7 +94,7 @@ func setupSpans(text, lower string, kinds Kinds) []span {
 		return nil
 	}
 	var found []span
-	for _, m := range setupLabel.FindAllStringSubmatchIndex(text, -1) {
+	for m := range setupLabel.find(text) {
 		v := span{withLinked(text, m[2]), m[3]}
 		n := setupKeyLen(text[v.start:v.end], sureSetup.MatchString(text[m[0]:v.start]))
 		if n == 0 || isAlnumAt(text, v.start+n) {
@@ -119,16 +119,17 @@ func setupSpans(text, lower string, kinds Kinds) []span {
 
 func loginSpans(text, lower string) []span {
 	var found []span
-	for _, re := range []*regexp.Regexp{loginPair, loginLabeled} {
+	for _, re := range []*linear{loginPair, loginLabeled} {
 		if re == loginPair && !strings.Contains(text, "@") || !strings.ContainsAny(text, ":;/|") {
 			continue
 		}
+		r := re.read(text)
 		for at := 0; ; {
-			m := re.FindStringSubmatchIndex(text[at:])
+			m := r.nextIn(at)
 			if m == nil {
 				break
 			}
-			v := span{at + m[2], at + m[3]}
+			v := span{m[2], m[3]}
 			tight := re == loginPair && strings.HasSuffix(text[:v.start], ":") && text[v.start-2] != ' '
 			whole := text[v.start:v.end]
 			// "Summer,2026" is one password, but in "Tulip4821,500" it ends before.
@@ -144,9 +145,10 @@ func loginSpans(text, lower string) []span {
 			}
 			at = v.end // the next login may follow without a space
 		}
+		r.done()
 	}
 	if strings.Contains(lower, "http") {
-		for _, m := range signInLink.FindAllStringIndex(text, -1) {
+		for m := range signInLink.find(text) {
 			for _, t := range linkToken.FindAllStringIndex(text[m[0]:m[1]], -1) {
 				if !publicPart.MatchString(text[max(m[0], m[0]+t[0]-10):m[0]+t[0]]) && isLinkToken(escaped.ReplaceAllString(text[m[0]+t[0]:m[0]+t[1]], "")) {
 					found = append(found, span{m[0] + t[0], m[0] + t[1]})
