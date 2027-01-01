@@ -32,6 +32,7 @@ gofmt -l .                      # prints nothing when everything is formatted
 go mod tidy -diff               # prints nothing when go.mod and go.sum are tidy
 go vet ./...
 go test -race -count=1 ./...
+go test -count=1 -run Cheap ./core/safety   # speed, skipped with -race
 CGO_ENABLED=0 go build ./cmd/gramcrew
 ```
 

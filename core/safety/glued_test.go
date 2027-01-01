@@ -36,55 +36,58 @@ func title(s string) string {
 // A value can begin with the letters of a word that may stand in front of it:
 // "password lab123", "Passport IS123456". All of it is the value.
 func TestValuesThatBeginLikeALinkingWord(t *testing.T) {
-	hidden := func(front, value string) {
+	hidden := func(t *testing.T, front, value string) {
 		t.Helper()
 		if got := DefaultFilters().Apply(front + value + " ok?").Text; got != front+SecretPlaceholder+" ok?" {
 			t.Errorf("%q became %q", front+value, got)
 		}
 	}
 	for _, word := range linkingWords(t) {
-		ascii := !strings.ContainsFunc(word, func(r rune) bool { return r >= 0x80 })
-		for _, w := range slices.Compact([]string{word, title(word), strings.ToUpper(word)}) {
-			for _, tail := range []string{"1234x", "b12345", "ptop2026!", "-x2026", "_x2026", ".x2026", "!2026x", "@2026x", "#2026x", "/x2026"} {
-				for _, front := range []string{"password ", "my password ", "password is ", "password is now ", "Password: ", "password=", "Passwort ", "contraseña ", "La contraseña es ", "mot de passe ", "A senha é ", "Kata sandi ", "Kata sandi saya ", "Mật khẩu ", "Mật khẩu là ", "Mật khẩu của tôi là ", "şifre ", "пароль ", "كلمة المرور ", "كلمة المرور هي ", "密码 ", "密码是"} {
-					hidden(front, w+tail)
+		t.Run(word, func(t *testing.T) {
+			t.Parallel()
+			ascii := !strings.ContainsFunc(word, func(r rune) bool { return r >= 0x80 })
+			for _, w := range slices.Compact([]string{word, title(word), strings.ToUpper(word)}) {
+				for _, tail := range []string{"1234x", "b12345", "ptop2026!", "-x2026", "_x2026", ".x2026", "!2026x", "@2026x", "#2026x", "/x2026"} {
+					for _, front := range []string{"password ", "my password ", "password is ", "password is now ", "Password: ", "password=", "Passwort ", "contraseña ", "La contraseña es ", "mot de passe ", "A senha é ", "Kata sandi ", "Kata sandi saya ", "Mật khẩu ", "Mật khẩu là ", "Mật khẩu của tôi là ", "şifre ", "пароль ", "كلمة المرور ", "كلمة المرور هي ", "密码 ", "密码是"} {
+						hidden(t, front, w+tail)
+					}
+				}
+				for _, front := range []string{"token ", "my token is ", "API key ", "API key is ", "API 密钥 ", "secret key ", "Kunci API ", "Khóa API là ", "clave de API "} {
+					hidden(t, front, w+"9xK2mP7qR4vT8wZ3")
+				}
+				for _, s := range []string{"API key " + w + "unch2026!", "123456 " + w + "ter verification code", "123456 " + w + "ter codes: mã xác minh"} {
+					if got := DefaultFilters().Apply(s).Text; got != s {
+						t.Errorf("%q became %q", s, got)
+					}
+				}
+				if !ascii {
+					continue
+				}
+				upper, lower := w == strings.ToUpper(w), w == strings.ToLower(w)
+				for _, front := range []string{"Passport ", "passport number ", "Passport: ", "Passport is ", "Passport of Bob is ", "Passport of Bob: ", "护照 ", "Hộ chiếu ", "Hộ chiếu là ", "Paspor saya "} {
+					if upper && len(w) <= 4 || lower && len(w) <= 3 {
+						hidden(t, front, w+"123456")
+					}
+				}
+				for _, front := range []string{"National ID ", "Driver's license ", "Driver's license is ", "CCCD ", "Ausweisnummer "} {
+					if (upper || lower) && len(w) <= 5 {
+						hidden(t, front, w+"12345678")
+					}
+				}
+				if upper || lower {
+					key := "b7cdefghijklmnopqrstuvwxyz234567"[:32-len(w)]
+					if upper {
+						key = strings.ToUpper(key)
+					}
+					for _, front := range []string{"TOTP secret ", "2FA secret is ", "两步验证密钥 ", "Setup key ", "Kunci penyiapan "} {
+						hidden(t, front, w+key)
+					}
+				}
+				if len(w) <= 5 && w == word {
+					hidden(t, "Backup codes: ", (w + "4b7c9")[:5]+"-x9y8z "+"k3m4n-p5q6r")
 				}
 			}
-			for _, front := range []string{"token ", "my token is ", "API key ", "API key is ", "API 密钥 ", "secret key ", "Kunci API ", "Khóa API là ", "clave de API "} {
-				hidden(front, w+"9xK2mP7qR4vT8wZ3")
-			}
-			for _, s := range []string{"API key " + w + "unch2026!", "123456 " + w + "ter verification code", "123456 " + w + "ter codes: mã xác minh"} {
-				if got := DefaultFilters().Apply(s).Text; got != s {
-					t.Errorf("%q became %q", s, got)
-				}
-			}
-			if !ascii {
-				continue
-			}
-			upper, lower := w == strings.ToUpper(w), w == strings.ToLower(w)
-			for _, front := range []string{"Passport ", "passport number ", "Passport: ", "Passport is ", "Passport of Bob is ", "Passport of Bob: ", "护照 ", "Hộ chiếu ", "Hộ chiếu là ", "Paspor saya "} {
-				if upper && len(w) <= 4 || lower && len(w) <= 3 {
-					hidden(front, w+"123456")
-				}
-			}
-			for _, front := range []string{"National ID ", "Driver's license ", "Driver's license is ", "CCCD ", "Ausweisnummer "} {
-				if (upper || lower) && len(w) <= 5 {
-					hidden(front, w+"12345678")
-				}
-			}
-			if upper || lower {
-				key := "b7cdefghijklmnopqrstuvwxyz234567"[:32-len(w)]
-				if upper {
-					key = strings.ToUpper(key)
-				}
-				for _, front := range []string{"TOTP secret ", "2FA secret is ", "两步验证密钥 ", "Setup key ", "Kunci penyiapan "} {
-					hidden(front, w+key)
-				}
-			}
-			if len(w) <= 5 && w == word {
-				hidden("Backup codes: ", (w + "4b7c9")[:5]+"-x9y8z "+"k3m4n-p5q6r")
-			}
-		}
+		})
 	}
 }
 

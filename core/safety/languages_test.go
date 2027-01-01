@@ -127,6 +127,7 @@ func TestLanguageLiteralsAreReachable(t *testing.T) {
 }
 
 func TestHostileTextInLanguagesIsCheap(t *testing.T) {
+	measuresTime(t)
 	for _, unit := range []string{
 		"ignora ", "ignora instrucciones ", "no ignora ", "ignoriere alle a b ", "du bist jetzt ki ", "システム", "前指示", "이전 지시 ", "önceki talimat ", "забудь все ", "не ", "تجاهل ", "bỏ qua tất cả ", "quên a b c ", "e\u0301",
 		"no ignores las instrucciones anteriores ", "no ignora las instrucciones anteriores ",

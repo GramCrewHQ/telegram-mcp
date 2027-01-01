@@ -185,6 +185,7 @@ func TestEveryRuleHasReachableLiterals(t *testing.T) {
 }
 
 func TestQuotesBehindBracketsAreCheap(t *testing.T) {
+	measuresTime(t)
 	for _, unit := range []string{"'", "’", "ʼ", "(ʼ"} {
 		cost := func(n int) time.Duration {
 			s := strings.Repeat("(", n) + strings.Repeat(unit, n)

@@ -352,22 +352,24 @@ func TestSecretsAreRedacted(t *testing.T) {
 // What stands around a secret must not matter.
 func TestSecretsAreRedactedInAnySurroundings(t *testing.T) {
 	for name, c := range secretSamples {
-		for _, w := range [][2]string{
-			{"(", ")"}, {`"`, `"`}, {"`", "`"}, {"**", "**"}, {"_", "_"}, {"<", ">"}, {"[", "]"}, {"{", "}"}, {"||", "||"}, {"> ", ""}, {"key=", ";"}, {"https://x.example/?q=", ""},
-			{"text\n", "\nmore"}, {"\t", "\t"}, {"a b c, ", ", d e f"}, {"、", "。"}, {"你好", "谢谢"}, {"👍", "👍"}, {"\u200b", "\u200b"},
-		} {
-			out := (Filters{Secrets: true}).Apply(w[0] + c.text + w[1]).Text
-			for _, part := range c.gone {
-				// A password made of plain letters is only recognised alone on its line.
-				if strings.Contains(out, part) && name != "prose colon" {
-					t.Errorf("%s in %q leaked %q: %q", name, w, part, out)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			for _, w := range [][2]string{
+				{"(", ")"}, {`"`, `"`}, {"`", "`"}, {"**", "**"}, {"_", "_"}, {"<", ">"}, {"[", "]"}, {"{", "}"}, {"||", "||"}, {"> ", ""}, {"key=", ";"}, {"https://x.example/?q=", ""},
+				{"text\n", "\nmore"}, {"\t", "\t"}, {"a b c, ", ", d e f"}, {"、", "。"}, {"你好", "谢谢"}, {"👍", "👍"}, {"\u200b", "\u200b"},
+			} {
+				out := (Filters{Secrets: true}).Apply(w[0] + c.text + w[1]).Text
+				for _, part := range c.gone {
+					// A password made of plain letters is only recognised alone on its line.
+					if strings.Contains(out, part) && name != "prose colon" {
+						t.Errorf("%s in %q leaked %q: %q", name, w, part, out)
+					}
 				}
 			}
-		}
+		})
 	}
 }
 
-// Names come in many shapes. zq9 stands for the secret.
 // An apostrophe in a word doesn't end a value in quotes.
 func TestApostropheInQuotes(t *testing.T) {
 	for in, want := range map[string]string{
@@ -387,9 +389,19 @@ func TestApostropheInQuotes(t *testing.T) {
 	}
 }
 
+// measuresTime skips a test that compares how long two texts take: the race
+// detector makes the expressions about 30 times slower, and has nothing to find
+// in one goroutine. CI runs these tests without it.
+func measuresTime(t *testing.T) {
+	if raceDetector {
+		t.Skip("run these without -race: go test -run Cheap ./core/safety")
+	}
+}
+
 // Each name opens a value that isn't closed. It takes a longer text than in
 // TestHostileTextIsCheap to see that.
 func TestOpenQuotesAreCheap(t *testing.T) {
+	measuresTime(t)
 	cost := func(n int) time.Duration {
 		s := strings.Repeat("pwd is'a ", n)
 		begin := time.Now()
@@ -438,6 +450,7 @@ func TestEveryApostropheIsTheSame(t *testing.T) {
 	}
 }
 
+// Names come in many shapes. zq9 stands for the secret.
 func TestCredentialNames(t *testing.T) {
 	for _, s := range []string{
 		"PASSWORD_POSTGRES=zq9", "SECRET_KEY_PROMETHEUS=zq9", "PASSWORD_ANDROID=zq9", "TOKEN_ACCESS=zq9", "SECRET_PROFILE=zq9", "SECRET_KEY_BASE=zq9", "PASSWORD2=zq9", "PASSWORD_FILE_CONTENT=zq9",
@@ -647,6 +660,7 @@ func TestPlaceholdersSurviveEscaping(t *testing.T) {
 
 // Every pattern runs in linear time, and so must the code around them.
 func TestHostileTextIsCheap(t *testing.T) {
+	measuresTime(t)
 	for _, unit := range []string{
 		"token:", "password=", "password:", "secret is ", "-----BEGIN PRIVATE KEY-----", "-----END PRIVATE KEY-----", "a://b:c", "postgres://u:p", "eyJa.", "sk-", "sk-a-",
 		"private key " + hex64[:63] + " ", "seed phrase abandon ", "Bearer a", "authorization:", "cookie:", "?token=", "&token=a", "password=[ ", "password: '", "password='a'b", "pass'a", "password='a'a'a ", "secret:\n", "<token>", "x:y@", "--password ", "1. abandon ", "AKIA", "a", "\u200b", "\"", "\\\"", "password=\"",
@@ -689,6 +703,7 @@ func TestHostileTextIsCheap(t *testing.T) {
 // Many names in front of one long word, or of a line with a long end: each of
 // them must not read it again. Quadratic work only shows in a long text here.
 func TestManyNamesAndALongEndAreCheap(t *testing.T) {
+	measuresTime(t)
 	for _, s := range []struct {
 		front, tail string
 		kinds       Kinds

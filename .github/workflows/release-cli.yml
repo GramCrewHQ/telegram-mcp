@@ -36,6 +36,7 @@ jobs:
           case "$status" in 0|3) ;; *) exit "$status" ;; esac
       - run: go vet ./...
       - run: go test -race -count=1 ./...
+      - run: go test -count=1 -run Cheap ./core/safety
 
   release:
     needs: test

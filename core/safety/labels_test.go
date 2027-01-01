@@ -60,27 +60,30 @@ func TestLabelsInEveryLanguage(t *testing.T) {
 		if len(categories) != len(labelled) {
 			t.Errorf("%s has %d categories", language, len(categories))
 		}
-		for category, names := range categories {
-			want := labelled[category]
-			for _, name := range names {
-				for _, name := range written(language, name) {
-					for _, text := range []string{name + ": " + want.value, name + "：" + want.value, "Hi! " + name + ": " + want.value + "\nok?", "1. " + name + ":\n" + want.value} {
-						rest := strings.ReplaceAll(text, want.value, SecretPlaceholder)
-						for i := range kindNames {
-							kind := Kinds(1 << i)
-							got := DefaultFilters().WithKinds(kind).Apply(text).Text
-							if kind&want.kinds != 0 && got != rest {
-								t.Errorf("%s %s: %q became %q with %v", language, category, text, got, kind.Names())
-							}
-							// Switched off is off: no other kind hides it.
-							if kind&want.kinds == 0 && got != text {
-								t.Errorf("%s %s: %q became %q with only %v", language, category, text, got, kind.Names())
+		t.Run(language, func(t *testing.T) {
+			t.Parallel()
+			for category, names := range categories {
+				want := labelled[category]
+				for _, name := range names {
+					for _, name := range written(language, name) {
+						for _, text := range []string{name + ": " + want.value, name + "：" + want.value, "Hi! " + name + ": " + want.value + "\nok?", "1. " + name + ":\n" + want.value} {
+							rest := strings.ReplaceAll(text, want.value, SecretPlaceholder)
+							for i := range kindNames {
+								kind := Kinds(1 << i)
+								got := DefaultFilters().WithKinds(kind).Apply(text).Text
+								if kind&want.kinds != 0 && got != rest {
+									t.Errorf("%s %s: %q became %q with %v", language, category, text, got, kind.Names())
+								}
+								// Switched off is off: no other kind hides it.
+								if kind&want.kinds == 0 && got != text {
+									t.Errorf("%s %s: %q became %q with only %v", language, category, text, got, kind.Names())
+								}
 							}
 						}
 					}
 				}
 			}
-		}
+		})
 	}
 }
 
