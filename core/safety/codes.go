@@ -9,14 +9,15 @@ import (
 )
 
 // This file finds short numbers and codes: bank cards with their expiry date
-// and CVV, PINs and backup codes. A card number proves itself by its prefix,
+// and CVV, PINs, backup codes and codes that are used once. A card number proves itself by its prefix,
 // length and check digit. The others are only digits, so a label must say what
 // they are.
 
-func codeSpans(text, lower string) []span {
-	var found []span
-	if cards := cardSpans(text); len(cards) > 0 {
-		found = append(cards, cardDetails(text, cards)...)
+func bankSpans(text, lower string) []span {
+	found := ibanSpans(text)
+	if cards := cardSpans(text, found); len(cards) > 0 {
+		found = append(found, cards...)
+		found = append(found, cardDetails(text, cards)...)
 	}
 	if containsAny(lower, cvvLiterals) {
 		for _, v := range valueSpans(text, cvv, nil) {
@@ -26,8 +27,23 @@ func codeSpans(text, lower string) []span {
 			found = append(found, v)
 		}
 	}
+	return append(found, accountSpans(text, lower)...)
+}
+
+func passwordSpans(text, lower string) []span {
+	found := loginSpans(text, lower)
 	if containsAny(lower, pinLiterals) {
 		found = append(found, valueSpans(text, pin, isPIN)...)
+	}
+	if containsAny(lower, pinFirstLiterals) {
+		found = append(found, valueSpans(text, pinFirst, func(text string, m []int) bool {
+			label := text[m[3]:m[1]]
+			if pin := pinAtEnd.FindStringIndex(label); pin != nil && otherPin.MatchString(label[:pin[0]]) {
+				return false
+			}
+			// In India, a PIN code of six digits is a postcode.
+			return m[3]-m[2] != 6 || !postcodeEnd.MatchString(label)
+		})...)
 	}
 	if containsAny(lower, backupLiterals) {
 		found = append(found, backupCodeSpans(text)...)
@@ -38,13 +54,13 @@ func codeSpans(text, lower string) []span {
 func isWordRune(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }
 
 // gives stands between a label and its value.
-const gives = "(?:[\\s\"'`*_()\\[\\]<>|,#:=-]|是|为|為|は|が|→){0,8}"
+const gives = "(?:[\\s\"'`*_()\\[\\]<>|,#:=-]|是|为|為|は|が|는|은|→){0,8}"
 
 // whose is what a label can say before its value: "PIN (ATM)", "PIN for the
 // door is".
-const whose = `(?:[ \t]*\([^()\n]{1,20}\))?(?:[ \t]+(?:for|of|on|de|del|do|da|für|der|от|для|pour)(?:[ \t]+[^\s:=]+){1,5}?(?:[ \t]*[:=]|[ \t]+` + verb + `))?`
+const whose = `(?:[ \t]*\([^()\n]{1,20}\))?(?:[ \t]+(?:(?:for|of|on|de|del|do|da|für|der|от|для|pour)[ \t]+|d')[^\s:=]+(?:[ \t]+[^\s:=]+){0,4}?(?:[ \t]*[:=]|[ \t]+` + verb + `))?`
 
-const verb = `(?:(?:is|was|are|es|est|ist|é|это)(?:[ \t]+(?:now|still))?)`
+const verb = `(?:(?:is|was|are|es|est|ist|lautet|é|это)(?:[ \t]+(?:now|still))?)`
 
 // valueSpans finds the last group of re, unless more digits follow.
 func valueSpans(text string, re *regexp.Regexp, valid func(text string, m []int) bool) []span {
@@ -106,8 +122,8 @@ func isCard(digits []byte) bool {
 var cardLayouts = [][]int{{4, 4, 4, 4, 3}, {4, 4, 4, 4, 2}, {4, 4, 4, 4, 1}, {4, 4, 4, 4}, {4, 6, 5}, {4, 6, 4}, {6, 13}, {6, 10}, {8, 8}}
 
 // otherNumber is a label of a long number that is not a card.
-var otherNumber = regexp.MustCompile(`(?i)(?:(?:\b|_)(?:orders?|invoice|tracking|shipment|parcel|waybill|awb|ticket|booking|reservation|reference|ref|transaction|txn?|receipt|serial|phone|tel|mobile|imei|iccid|sku|isbn|barcode|ean|user|chat|u?id|promo|coupon|discount|voucher|gift|referral|invite|invitation|zip|postal|area|country|error|qr|pedido|commande|bestellung|sendung)|订单|訂單|单号|單號|运单|運單|快递|流水|编号|編號|发票|發票|优惠|優惠|折扣|邀请|邀請|промо|заказ\p{L}*|трек\p{L}*|накладн\p{L}*|注文|주문|송장)` +
-	`(?:[\s_-]*(?:numbers?|num|no|nr|id|code|号码?|號碼?|番号|번호|номер|№|nº))?(?:\s+(?:is|was))?[\s"'.:=#№_()是为為-]*$`)
+var otherNumber = regexp.MustCompile(`(?i)(?:(?:\b|_)(?:orders?|invoice|tracking|shipment|parcel|waybill|awb|ticket|booking|reservation|reference|ref|transaction|txn?|receipt|serial|phone|tel|mobile|imei|iccid|sku|isbn|barcode|ean|user|chat|u?id|promo|postal|coupon|discount|voucher|gift|referral|invite|invitation|zip|area|country|error|qr|pedido|commande|bestellung|sendung)|订单|訂單|单号|單號|运单|運單|快递|流水|编号|編號|发票|發票|优惠|優惠|折扣|邀请|邀請|промо|заказ\p{L}*|трек\p{L}*|накладн\p{L}*|注文|주문|송장)` +
+	`(?:'s\b)?(?:[\s_-]*(?:numbers?|num|no|nr|id|code|号码?|號碼?|番号|번호|номер|№|nº))?(?:\s+(?:is|was))?[\s"'.:=#№_()是为為-]*$`)
 
 // cardWord near the number means that it pays for the order.
 var cardWord = regexp.MustCompile(`(?i)(?:\b|_)(?:card|visa|mastercard|amex)|卡号|卡號|карт`)
@@ -115,7 +131,8 @@ var cardWord = regexp.MustCompile(`(?i)(?:\b|_)(?:card|visa|mastercard|amex)|卡
 // before is what stands in front of i, enough to find a label in it.
 func before(text string, i int) string { return text[max(0, i-48):i] }
 
-func cardSpans(text string) []span {
+// cardSpans finds card numbers, but not in the IBANs.
+func cardSpans(text string, ibans []span) []span {
 	var groups []span // of digits
 	total := 0
 	for i := 0; i < len(text); i++ {
@@ -123,7 +140,10 @@ func cardSpans(text string) []span {
 		for i < len(text) && isDigit(rune(text[i])) {
 			i++
 		}
-		if i > start {
+		for len(ibans) > 0 && ibans[0].end <= start {
+			ibans = ibans[1:]
+		}
+		if i > start && (len(ibans) == 0 || start < ibans[0].start) {
 			groups = append(groups, span{start, i})
 			total += i - start
 		}
@@ -149,10 +169,6 @@ func cardSpans(text string) []span {
 			}
 			continue
 		}
-		if n := ibanGroups(text, groups[i:]); n > 0 {
-			i += n - 1
-			continue
-		}
 	layouts:
 		for _, layout := range cardLayouts {
 			d := digits
@@ -172,33 +188,6 @@ func cardSpans(text string) []span {
 		}
 	}
 	return found
-}
-
-// ibanGroups returns how many of the groups belong to an IBAN that begins with
-// the first one, which has its check digits: DE89 3704 0044 0532 0130 00.
-func ibanGroups(text string, groups []span) int {
-	g := groups[0]
-	if g.end-g.start != 2 || g.start < 2 || !isUpper(rune(text[g.start-1])) || !isUpper(rune(text[g.start-2])) {
-		return 0
-	}
-	rest := 0 // of the number, modulo 97
-	add := func(digits string) {
-		for i := range len(digits) {
-			rest = (rest*10 + int(digits[i]-'0')) % 97
-		}
-	}
-	n := 1
-	for ; n < len(groups) && n < 9 && text[groups[n-1].end:groups[n].start] == " "; n++ {
-		add(text[groups[n].start:groups[n].end])
-	}
-	for _, c := range text[g.start-2 : g.start] {
-		rest = (rest*100 + int(c-'A') + 10) % 97
-	}
-	add(text[g.start:g.end])
-	if rest != 1 {
-		return 0
-	}
-	return n
 }
 
 // partOfNumber reports digits that belong to a decimal, an amount, a phone
@@ -293,9 +282,9 @@ var fullDate = regexp.MustCompile(`^[/-](?:\d\d|20\d\d)(?:[^\d]|$)`)
 const notInWord = `(?:^|[^\p{Latin}\p{Cyrillic}])`
 
 var (
-	cvv = regexp.MustCompile(`(?i)(?:` + notInWord + `(?:cvv2?|cvc2?|cvn2?)(?:\s?[/|]\s?(?:cvv2?|cvc2?|cvn2?))?(?:[\s_-]?(?:code|number|no\.?|码|碼))?|安全码|安全碼|セキュリティコード|보안\s?코드|card (?:security|verification) (?:code|number|value))` +
+	cvv = regexp.MustCompile(`(?i)(?:` + notInWord + `(?:cvv2?|cvc2?|cvn2?)(?:\s?[/|]\s?(?:cvv2?|cvc2?|cvn2?))?(?:[\s_-]?(?:code|number|no\.?|码|碼))?|安全码|安全碼|セキュリティコード|보안\s?코드|security[ _-]?code|código de (?:seguridad|segurança)|code de sécurité|card verification (?:code|number|value))` +
 		whose + gives + verb + `?` + gives + `(\d{3,4})`)
-	cvvLiterals = []string{"cvv", "cvc", "cvn", "安全码", "安全碼", "セキュリティ", "보안", "card "}
+	cvvLiterals = []string{"cvv", "cvc", "cvn", "安全码", "安全碼", "セキュリティ", "보안", "security", "seguran", "segurid", "sécurité", "card ver"}
 
 	// Groups: words before the label, the label, "code", words after it, what
 	// stands before the value, the value.
@@ -310,7 +299,15 @@ var (
 	// Whose PIN it is, or what for. A possessive must be close to it: in "our
 	// channel please pin 2026", it belongs to something else.
 	pinOf = regexp.MustCompile(`(?i)(?:\b|_)(?:card|bank|atm|sim|i?phone|telegram|debit|credit|account|login|unlock|door|wallet|app|device|lock|safe|tarjeta|cartão|carte|karte)(?:\b|_)|卡|银行|銀行|手机|手機|支付|取款|карт|банк|カード|카드`)
-	pinMy = regexp.MustCompile(`(?i)(?:(?:\b|_)(?:my|your|his|her|our|their|mi|tu|su|meu|mon|ma|mein)(?:[\s_-]+[\p{L}\d]+)?|` + pinOf.String() + `|我的?|你的?|мой)[\s_'’s-]*$`)
+	pinMy = regexp.MustCompile(`(?i)(?:(?:\b|_)(?:my|your|his|her|our|their|mi|tu|su|meu|mon|ma|mein)(?:[\s_-]+[\p{L}\d]+)?|` + pinOf.String() + `|我的?|你的?|мой)[\s_'s-]*$`)
+)
+
+// "1234 is your PIN"
+var (
+	pinFirst         = regexp.MustCompile(`(?i)(?:^|[^\d.,:/-])(\d{4,8})[\s"'*]*(?:(?:\b|_)(?:is|es|est|ist)(?:\b|_)|是|это)[ \t]*(?:your|my|the|our|tu|su|votre|ihr|mein|您的|我的|你的|ваш|мой)[ \t]*(?:[\p{L}'-]{1,24}[ \t]+){0,3}?(?:pin(?:[ -]code)?(?:\b|_)|passcode|password|密码|密碼|пин|пароль|contraseña|senha|passwort|mot de passe)`)
+	pinAtEnd         = regexp.MustCompile(`(?i)pin(?:[ -]code)?\W*$`)
+	postcodeEnd      = regexp.MustCompile(`(?i)(?:your|my|the|our)[ \t]+(?:(?:postal|area|local|city|delivery)[ \t]+)?pin[ -]code\W*$`)
+	pinFirstLiterals = []string{"pin", "pass", "密码", "密碼", "пин", "пароль", "contraseña", "senha"}
 )
 
 // isPIN tells a PIN from a verb, a place and a postcode.
@@ -499,4 +496,61 @@ func groupsAlike(code string) int {
 		return 0
 	}
 	return len(groups)
+}
+
+// Codes that are used once, as websites send them.
+const oneTimeCode = `(?:(?:verification|verify|confirmation|security|login|log-in|sign-?in|access|auth|authentication|authorization|activation|one[- ]time|sms|2fa|two-factor|mfa)[ _-]?code|(?:verification|one[- ]time|sms|2fa|two-factor|mfa)[ _-]?(?:pin|password|passcode)|(?:\b|_)otp(?:[ _-]?code)?(?:\b|_)` +
+	`|(?:\b|_)(?:2fa|mfa)(?:\b|_)|(?:\b|_)(?:apple id|telegram|whatsapp(?: business)?|google|steam(?: guard)?|facebook|instagram|discord|signal|microsoft|amazon|paypal) code|验证码|驗證碼|校验码|校驗碼|动态码|動態碼|动态密码|登录码|登錄碼|登入碼|确认码|確認碼|код\s+(?:для\s+(?:входа|подтверждения|авторизации)|подтверждения|доступа|входа|авторизации|безопасности)|проверочный\s+код` +
+	`|código de (?:verificación|verificação|confirmación|confirmação|acceso|acesso|seguridad|segurança)|code de (?:vérification|confirmation|sécurité|validation|connexion)|code d'(?:accès|authentification|activation|identification|autorisation)|(?:bestätigungs|verifizierungs|sicherheits|anmelde)code|(?:認証|確認)(?:コード|番号)|ワンタイムパスワード|인증\s?(?:번호|코드)|확인\s?코드)`
+
+const oneTimeValue = `(\d{3}[ -]\d{3}|\d{4}[ -]\d{4}|\d{4,8})`
+
+var (
+	codeAfter = regexp.MustCompile(`(?i)` + oneTimeCode + whose + gives + verb + `?` + gives + `(?:[A-Z]{1,2}-)?` + oneTimeValue)
+	// "Your Uber code is 1234"
+	codeYours = regexp.MustCompile(`(?i)(?:(?:\b|_)(?:your|tu|su|seu|votre|ihr|dein)|ваш)((?:[ \t]+(?:\d{1,2}[ -]digit|\p{L}[\p{L}\d.&'-]*)){0,3}?[ \t]+(?:code|código|код))(?:[ \t]*:|[ \t]+` + verb + `[ \t]*:?)[ \t]*(?:[A-Z]{1,2}-)?` + oneTimeValue)
+	// "Use code 1234 to sign in"
+	codeUse = regexp.MustCompile(`(?i)(?:(?:\b|_)(?:code|use|enter)|код)[ \t]+(?:[A-Z]{1,2}-)?` + oneTimeValue + `[ \t]+(?:to[ \t]+(?:log|sign[ -]?in|verify|confirm)|для[ \t]+(?:входа|подтверждения|авторизации))`)
+	// "Code: 1234. Don't tell anyone", in Russian
+	codeSecret = regexp.MustCompile(`(?i)никому[^\n\d]{0,40}код\p{L}*[ \t:]{1,3}` + oneTimeValue + `|код[ \t:]{1,3}` + oneTimeValue + `[ \t.,!-]{1,4}никому`)
+	// "1234 is your Example code"
+	codeFirst = regexp.MustCompile(`(?i)(?:^|[^\d.,:/-]|(?-i:(?:^|[^A-Za-z0-9-])[A-Z]{1,2}-))` + oneTimeValue + `[\s"'*]*(?:(?:\b|_)(?:is|as|es|est|ist)(?:\b|_)|是|为|為|это|é|[ \t]-[ \t]|\()(?:((?:[^\n\d.!?]|\d{1,2}[ -]?(?:digit|位|значн)){0,32}?` + oneTimeCode + `)|([ \t]*(?:(?:\b|_)(?:your|tu|su|seu|votre|ihr)|ваш)(?:[ \t]+(?:\d{1,2}[ -]digit|\p{L}[\p{L}\d.&'-]*)){0,3}?[ \t]+(?:code(?:\b|_)|código|код)))`)
+	// "Your code is 1234 lines long"
+	counted = regexp.MustCompile(`(?i)^[ \t]*(?:%|(?:lines?|times?|days?|years?|hours?|users?|people|visitors?|items?|files?|bytes?|characters?|errors?|warnings?|guests?|followers?|ms|sec(?:ond)?s?|min(?:ute)?s?)\b)`)
+
+	// Codes that no website sends to sign in, besides otherNumber.
+	otherCode = regexp.MustCompile(`(?i)(?:\b|_)(?:pin|promotion(?:al)?|member(?:ship)?|student|employee|customer|partner|affiliate|product|source|status|exit|http|response|item|colou?r|room|branch|post(?:al|code)?|tax|hs|naics|sort|bank|swift|team|class|course|lot|batch|model|version|style|dress|game|friend|station|airport|stock|short|meeting|registration|repair|fault|warranty|part|size|school|paint)(?:\b|_)`)
+
+	oneTimeLiterals = []string{"code", "otp", "password", "passcode", "pin", "码", "碼", "код", "código", "コード", "番号", "パスワード", "인증", "확인", "动态", "verification", "verify", "2fa", "mfa", "enter ", "use "}
+)
+
+func oneTimeCodeSpans(text, lower string) []span {
+	if !containsAny(lower, oneTimeLiterals) || !strings.ContainsFunc(text, isDigit) {
+		return nil
+	}
+	number := func(text string, m []int) bool { return !counted.MatchString(text[m[len(m)-1]:]) }
+	found := valueSpans(text, codeAfter, number)
+	// An order code, a promo code and the like have another word in between.
+	found = append(found, valueSpans(text, codeYours, func(text string, m []int) bool {
+		return number(text, m) && !isOtherCode(text[m[2]:m[3]])
+	})...)
+	found = append(found, valueSpans(text, codeUse, nil)...)
+	for _, m := range codeSecret.FindAllStringSubmatchIndex(text, -1) {
+		found = append(found, span{max(m[2], m[4]), max(m[3], m[5])})
+	}
+	for _, m := range codeFirst.FindAllStringSubmatchIndex(text, -1) {
+		if m[4] >= 0 && !otherNumber.MatchString(text[m[4]:m[5]]) || m[6] >= 0 && !isOtherCode(text[m[6]:m[7]]) {
+			found = append(found, span{m[2], m[3]})
+		}
+	}
+	for i, v := range found { // "1234 5678", but not "1234 2026-12-31"
+		if n := v.end - 4; v.end-v.start == 9 && text[n-1] == ' ' && isAmount(text[n:]) {
+			found[i].end = n - 1
+		}
+	}
+	return found
+}
+
+func isOtherCode(label string) bool {
+	return otherNumber.MatchString(label) || otherCode.MatchString(label)
 }

@@ -367,6 +367,76 @@ func TestSecretsAreRedactedInAnySurroundings(t *testing.T) {
 }
 
 // Names come in many shapes. zq9 stands for the secret.
+// An apostrophe in a word doesn't end a value in quotes.
+func TestApostropheInQuotes(t *testing.T) {
+	for in, want := range map[string]string{
+		"password: ‘it's Tulip 4821’":         "password: ‘#’",
+		"password: 'it’s Tulip 4821'":         "password: '#'",
+		"password: 'it's Tulip 4821' ok":      "password: '#' ok",
+		"PASSWORD='Sun’day2026!'":             "PASSWORD='#'",
+		`password: "BlueʼBird42!"`:            `password: "#"`,
+		"password: “it’s Tulip 4821”":         "password: “#”",
+		"{'password':'Tulip4821','user':'b'}": "{'password':'#','user':'b'}",
+		"密码：'Tulip4821'是新的":                   "密码：'#'是新的",
+		`password: 'it\'s Tulip 4821' ok`:     `password: '#' ok`,
+	} {
+		if got := strings.ReplaceAll(DefaultFilters().Apply(in).Text, SecretPlaceholder, "#"); got != want {
+			t.Errorf("%q became %q, want %q", in, got, want)
+		}
+	}
+}
+
+// Each name opens a value that isn't closed. It takes a longer text than in
+// TestHostileTextIsCheap to see that.
+func TestOpenQuotesAreCheap(t *testing.T) {
+	cost := func(n int) time.Duration {
+		s := strings.Repeat("pwd is'a ", n)
+		begin := time.Now()
+		redactSecrets(s, AllKinds)
+		return time.Since(begin)
+	}
+	for try := 0; try < 4; try++ {
+		if cost(32<<10) < 24*max(cost(4<<10), time.Millisecond) {
+			return
+		}
+	}
+	t.Error("takes more than linear time")
+}
+
+// Phones write ' as ’, and other keyboards have more of them.
+func TestEveryApostropheIsTheSame(t *testing.T) {
+	apostrophes := []string{"’", "‘", "‛", "ʼ", "ʻ", "′", "´", "＇"}
+	same := func(name, in string) {
+		want := DefaultFilters().Apply(in).Text
+		for _, a := range apostrophes {
+			got := DefaultFilters().Apply(strings.ReplaceAll(in, "'", a)).Text
+			if strings.ReplaceAll(got, a, "'") != want {
+				t.Errorf("%s with %s: %q, but %q with '", name, a, got, want)
+			}
+		}
+	}
+	checked := 0
+	for name, sample := range secretSamples {
+		if strings.Contains(sample.text, "'") {
+			same(name, sample.text)
+			checked++
+		}
+	}
+	if checked < 10 {
+		t.Errorf("only %d samples have an apostrophe", checked)
+	}
+	for _, s := range []string{
+		"Driver's license expires in 2026", "password: don't share it", "The password isn't 2026", "Password's strength: 80%", "Don't pin 2026", "Bob's order number: 482193",
+		"Compte d'utilisateur : 12543698", "Compte d'utilisateur Telegram : 12543698", "Your child's school code is 123456", "Your car's paint code is 123456",
+		"Le code d'erreur est 50012", "Code d'article : 482193", "Le code de l'immeuble en 2026", "L'année 2026", "482193 is your order's number", "Your order's code is 482193",
+	} {
+		same(s, s)
+		if got := DefaultFilters().Apply(s); got.Secrets != 0 {
+			t.Errorf("%q became %q", s, got.Text)
+		}
+	}
+}
+
 func TestCredentialNames(t *testing.T) {
 	for _, s := range []string{
 		"PASSWORD_POSTGRES=zq9", "SECRET_KEY_PROMETHEUS=zq9", "PASSWORD_ANDROID=zq9", "TOKEN_ACCESS=zq9", "SECRET_PROFILE=zq9", "SECRET_KEY_BASE=zq9", "PASSWORD2=zq9", "PASSWORD_FILE_CONTENT=zq9",
@@ -455,9 +525,9 @@ func TestOrdinaryTextHasNoSecrets(t *testing.T) {
 		"Never share your seed phrase with anyone, support will never ask you for it. They cannot recover your funds after that",
 		"-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE\n-----END PUBLIC KEY-----", "public_key=" + alnum40,
 		"Our seed round closed yesterday, investors include several great family offices, angels, banks, funds, friends, partners, founders",
-		"The password to the 2nd door", "Password strength: 80%", "Password (min 8 chars)", "season pass 2026/27", "I'll pass to 2026-12-30 then", "passport: AB1234567", "a pass-through entity 123",
+		"The password to the 2nd door", "Password strength: 80%", "Password (min 8 chars)", "season pass 2026/27", "I'll pass to 2026-12-30 then", "a pass-through entity 123",
 		"The secret to 100% success", "secret - 50% off", "access key to building12", "token is up 5% today", "a token to 0x1234567890abcdef1234", "token is 0xdAC17F958D2ee523a2206206994597C13D831ec7",
-		"KEYBOARD=us", "MONKEY=1", "PRIMARY_KEY=id", "private_key_path=/etc/x", "next_token=abc", "https://example.com/?code=summer-sale-2026-promo", "支付密码设置为6位数字", "验证码 123456",
+		"KEYBOARD=us", "MONKEY=1", "PRIMARY_KEY=id", "private_key_path=/etc/x", "next_token=abc", "https://example.com/?code=summer-sale-2026-promo", "支付密码设置为6位数字",
 		"mysql -h db -u root", "Password reset link: https://example.com/r/abc", "SECRET=\"\"", "private keys are 64 hex characters",
 		"meeting id 123 456 7890, passcode on request", "4111-1111 is a test", "bitcoin:bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4",
 		"mail bob@example.com: see you", "ratio 1234567890:1", "Привет! Встреча завтра в 10:00", "明日の会議は10時からです。",
@@ -483,13 +553,13 @@ func TestNumbersAndWordsThatAreNoSecrets(t *testing.T) {
 		"TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t", "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", "EQDtFpEwcFAEcRe5mLVh2N6C0x-_hJEM7W61_JLnSF74p4q2",
 		"5VERv8NMvzbJMEkV8xnrLkEaWRtSz9CosKDYjCJjBRnbJLgp8uirBgmQpjKhoR4tjF3ZpRzrFmBV6UjKdiSZkQUW", "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWWU",
 		"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl ann@example",
-		hex64, "0x" + hex64, strings.ToUpper(hex64), "13be592", hex32 + "01234567", "commit 4242424242424242abcdef0123456789abcdef01", "02" + hex64,
+		"13be592", hex32 + "01234567", "commit 4242424242424242abcdef0123456789abcdef01", "02" + hex64,
 
 		// Long numbers that are not cards: a wrong check digit, prefix or length, or a name.
 		"4242 4242 4242 4241", "42424242" + "42424241", "1234567890123456", "9999 9999 9999 9995", "Order #42424242" + "42424242", "order no. 42345678" + "90123456", "订单号：42424242" + "42424242", "运单号 62220212" + "34567890102",
 		"заказ № 42424242" + "42424242", "Tracking number: 42424242" + "42424242", "invoice 42424242" + "42424242", "transaction id: 42424242" + "42424242", "user_id=42424242" + "42424242", "IMEI 37144963" + "5398407", "SF1234567890123", "1Z999AA10123456784", "9400 1000 0000 0000 0000 00",
 		"+1 415 555 2671", "+86 138 0013 8000", "+49 170 1234567, +49 170 7654321", "call +371449635398407", "call 4155552671 or 4155552672", "1735689600", "1735689600000", "1735689600000000", "1735689600000000000", "20261231235959",
-		"777000", "7234567890", "-1001234567890", "chat -1001234567890 user 5234567890", "https://t.me/c/1234567890/4242", "0.4242424242424242", "3.14159265358979323846", "192.168.100.200", "DE89 3704 0044 0532 0130 00", "EE38 2200 2210 2014 5685",
+		"777000", "7234567890", "-1001234567890", "chat -1001234567890 user 5234567890", "https://t.me/c/1234567890/4242", "0.4242424242424242", "3.14159265358979323846", "192.168.100.200",
 		"550e8400-e29b-41d4-a716-446655440000", "2026-12-31 23:59:59", "meet 12/29 at 10", "expires 12/29", "valid until 12/2029", "4242", "ends in 4242", "**** 4242", "card ending 4242",
 
 		// CVV and PIN.
@@ -499,7 +569,7 @@ func TestNumbersAndWordsThatAreNoSecrets(t *testing.T) {
 
 		// Codes.
 		"promo code: SAVE20-2026", "优惠码：SAVE2026", "use code WELCOME100", "快递单号 SF1234567890123", "tracking 1234-5678 8765-4321", "coupon codes: ABCD-1234 EFGH-5678", "QR code 12345678", "zip codes: 12345 67890", "error codes: 1234 5678", "country codes 1234",
-		"Keep your backup codes in a safe place", "Download your backup codes before 2026-12-31", "I lost my backup codes. My order is 12345678", "I lost my backup codes\nOrder 12345678", "We have 10 backup codes, order 12345678 has shipped", "backup codes expired, order number: 12345678", "Recovery codes: see the manual", "backup codes?\n+65 81234567", "the backup code is in the repository", "your verification code is 123456", "验证码：123456", "备用码在哪里？", "备用机 12345678", "backup of 12345678 files", "recovery code handling in v2.10.3",
+		"Keep your backup codes in a safe place", "Download your backup codes before 2026-12-31", "I lost my backup codes. My order is 12345678", "I lost my backup codes\nOrder 12345678", "We have 10 backup codes, order 12345678 has shipped", "backup codes expired, order number: 12345678", "Recovery codes: see the manual", "backup codes?\n+65 81234567", "the backup code is in the repository", "备用码在哪里？", "备用机 12345678", "backup of 12345678 files", "recovery code handling in v2.10.3",
 	} {
 		if got := DefaultFilters().Apply(s); got.Secrets != 0 || got.Text != s {
 			t.Errorf("%q became %q", s, got.Text)
@@ -507,16 +577,9 @@ func TestNumbersAndWordsThatAreNoSecrets(t *testing.T) {
 	}
 }
 
-// Nothing tells a raw key of 64 hexadecimal digits from a transaction hash, so
-// it takes words to hide one.
-func TestHexKeysNeedALabel(t *testing.T) {
+func TestHexKeysWithALabel(t *testing.T) {
 	for _, s := range []string{"private key: " + hex64, "priv key 0x" + hex64, "私钥：" + hex64, "приватный ключ " + hex64, "PRIVATE_KEY=" + hex64} {
 		if got := DefaultFilters().Apply(s); got.Secrets != 1 || strings.Contains(got.Text, hex32) {
-			t.Errorf("%q became %q", s, got.Text)
-		}
-	}
-	for _, s := range []string{hex64, "0x" + hex64, "tx " + hex64, "here you go " + hex64} {
-		if got := DefaultFilters().Apply(s); got.Text != s {
 			t.Errorf("%q became %q", s, got.Text)
 		}
 	}
@@ -585,14 +648,22 @@ func TestPlaceholdersSurviveEscaping(t *testing.T) {
 func TestHostileTextIsCheap(t *testing.T) {
 	for _, unit := range []string{
 		"token:", "password=", "password:", "secret is ", "-----BEGIN PRIVATE KEY-----", "-----END PRIVATE KEY-----", "a://b:c", "postgres://u:p", "eyJa.", "sk-", "sk-a-",
-		"private key " + hex64[:63] + " ", "seed phrase abandon ", "Bearer a", "authorization:", "cookie:", "?token=", "&token=a", "password=[ ", "password: '", "secret:\n", "<token>", "x:y@", "--password ", "1. abandon ", "AKIA", "a", "\u200b", "\"", "\\\"", "password=\"",
+		"private key " + hex64[:63] + " ", "seed phrase abandon ", "Bearer a", "authorization:", "cookie:", "?token=", "&token=a", "password=[ ", "password: '", "password='a'b", "pass'a", "password='a'a'a ", "secret:\n", "<token>", "x:y@", "--password ", "1. abandon ", "AKIA", "a", "\u200b", "\"", "\\\"", "password=\"",
 		"abandon\n", "zoo ", seed12 + " ", wif + " ", extended + " ", wif[:51] + "q ", "1", "1 ", "4242 ", visa + " ", visa1 + " ", visa + " 12/29 123\n", "1234567890123456 ", "a4", "cvv ", "cvv 123 ", "pin ", "PIN 4821 ", "pin for the door ", "exp ", "12/29 ",
 		"backup codes ", "backup codes:", "backup codes: 1234-5678 ", "backup codes abcdefgh ", "backup-code ", "backupcodes ", "backupcodes", "备用码:a", "备用码", "1234-5678 ", "abcdefgh ", "backup codes\n1. ",
+		rawHex + " ", rawHex + "\n", "tx " + rawHex + " ", "https://a/" + rawHex, "wallet ", "[1,", "[1,2,3],", toBase58(signature) + " ", toArray(solana), toBase58(solana) + " ", xrp + " ", stellar + " ", strings.Repeat("A", 340) + " ", strings.Repeat("A", 200), "session ", "telethon ",
+		`"ciphertext":"`, `"ciphertext":"` + rawHex + `",`, "WIFI:", "WIFI:S:a;", "otpauth://", "PuTTY-User-Key-File-", "PuTTY-User-Key-File-2: a\nPrivate-Lines: 1\n", "AccountKey=", "pat", "sk1", "a_sk", "nsec1", "-us1", "keys only pwd=[", "keys only password=", "keys only seed phrase=[", "token=[", "pwd=[", "setup key ", "setup key: JBSW ", "JBSW ", "key: ",
+		"a@b.example:", "a@b.example / ", "a@", "login: a / ", "login:", "user a:b ", "https://login", "https://a/login/", "https://a/login/" + alnum20 + "/", "https://", "verification code ", "your code is ", "your a b code ", "1234 is your ", "1234 is ", "G-1234 ", "code 1234 to ", "код ", "никому ", "验证码", "验证码1234", "1234是", "otp for a b c ",
+		"DE89", "DE89 ", "DE89 3704 0044 0532 0130 00 ", "GB", "account ", "account number ", "account number of a ", "account: 1234 ", "bank account 1-", "iban ", "routing ", "счет ", "账号", "银行账号:1", "ssn ", "ssn: 123-45-6789 ", "passport ", "passport: A", "national id ", "身份证", "11010519491231002X ", "123.456.789-09 ", "A123456(3) ",
 	} {
+		kinds := AllKinds
+		if rest, ok := strings.CutPrefix(unit, "keys only "); ok {
+			unit, kinds = rest, Keys
+		}
 		cost := func(size int) time.Duration {
-			s := strings.Repeat(unit, size/len(unit)+1)
+			s := strings.Repeat(unit, size/len(unit)+1) + "]"
 			begin := time.Now()
-			redactSecrets(s)
+			redactSecrets(s, kinds)
 			return time.Since(begin)
 		}
 		// Compare two sizes, because a time limit depends on the machine. Eight
@@ -616,7 +687,7 @@ func FuzzRedact(f *testing.F) {
 	}
 	f.Add("\xff密码：\u200b\"")
 	f.Fuzz(func(t *testing.T, s string) {
-		out, n := redactSecrets(s)
+		out, n := redactSecrets(s, AllKinds)
 		if n == 0 && out != s {
 			t.Fatalf("%q changed to %q without a secret", s, out)
 		}
@@ -639,7 +710,7 @@ func BenchmarkRedact(b *testing.B) {
 		b.Run(c.name, func(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
-				redactSecrets(c.text)
+				redactSecrets(c.text, AllKinds)
 			}
 		})
 	}

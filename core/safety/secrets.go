@@ -10,21 +10,23 @@ import (
 )
 
 // This file finds credentials in text. Four kinds of evidence count: a shape
-// that only a key has (a prefix, a PEM block, a JWT), a checksum (see wallet.go
-// and codes.go), a place that holds a credential (a URL, a header) and a name
-// next to a value (PASSWORD=...).
-// Anything ambiguous, such as 64 hexadecimal digits, needs words around it that
-// say what it is, because transaction hashes and commits look the same.
+// that only a key has (a prefix, a PEM block, a JWT), a checksum (see wallet.go,
+// codes.go and ids.go), a place that holds a credential (a URL, a header) and a
+// name next to a value (PASSWORD=...).
+// What is ambiguous, such as six digits, needs words around it that say what it
+// is. Only 64 hexadecimal digits are hidden unless the words say that they are
+// public, see hexKeySpans.
 //
 // Go's regular expressions take linear time, so no text can stall them.
 
 // span is a byte range to replace.
 type span struct{ start, end int }
 
-// redactSecrets replaces every secret and returns how many there were.
-func redactSecrets(s string) (string, int) {
+// redactSecrets replaces every secret of these kinds and returns how many there
+// were.
+func redactSecrets(s string, kinds Kinds) (string, int) {
 	text, at := legible(s)
-	found := secretSpans(text)
+	found := secretSpans(text, kinds)
 	if len(found) == 0 {
 		return s, 0
 	}
@@ -73,8 +75,11 @@ func legible(s string) (text string, at []int) {
 			c = '-'
 		default:
 			switch f := foldRune(r); f {
-			case quote:
-				c = '"'
+			case quote: // the rules only know ' and "
+				c = '\''
+				if r == '“' || r == '”' {
+					c = '"'
+				}
 			case ' ', '\n':
 				c = int(f)
 			case -1:
@@ -94,13 +99,15 @@ func legible(s string) (text string, at []int) {
 	return string(b), append(at, len(s))
 }
 
-func secretSpans(text string) []span {
+// secretSpans finds the secrets of these kinds. What looks like two kinds is
+// found by the rules of both, so no kind depends on another one being on.
+func secretSpans(text string, kinds Kinds) []span {
 	lower := strings.ToLower(text) // for literals only: offsets can differ
 	run := longestRun(text)
 	var found []span
 	for i := range keyShapes {
 		p := &keyShapes[i]
-		if run < p.run || !containsAny(lower, p.literals) {
+		if kinds&p.kinds == 0 || run < p.run || !containsAny(lower, p.literals) {
 			continue
 		}
 		for _, m := range p.re.FindAllStringSubmatchIndex(text, -1) {
@@ -115,16 +122,37 @@ func secretSpans(text string) []span {
 			}
 		}
 	}
-	found = append(found, headerSpans(text, lower)...)
-	if containsAny(lower, nameParts) {
-		found = append(found, namedSpans(text)...)
+	if kinds&Keys != 0 {
+		found = append(found, headerSpans(text, lower)...)
+		found = append(found, sessionSpans(text, lower, run)...)
+		found = append(found, cloudKeySpans(text, lower, run)...)
 	}
-	if run >= 51 {
-		found = append(found, walletKeySpans(text)...)
+	if kinds&(Keys|Wallets|Passwords) != 0 && containsAny(lower, nameParts) {
+		found = append(found, namedSpans(text, kinds)...)
 	}
-	found = append(found, seedSpans(text)...)
-	found = append(found, codeSpans(text, lower)...)
-	return append(found, contextSpans(text, lower, run)...)
+	if kinds&Wallets != 0 {
+		if run >= 28 || strings.Contains(text, "[") {
+			found = append(found, walletKeySpans(text)...)
+		}
+		if run >= 64 {
+			found = append(found, hexKeySpans(text)...)
+		}
+		found = append(found, seedSpans(text)...)
+		found = append(found, contextSpans(text, lower, run)...)
+	}
+	if kinds&Passwords != 0 {
+		found = append(found, passwordSpans(text, lower)...)
+	}
+	if kinds&Codes != 0 {
+		found = append(found, oneTimeCodeSpans(text, lower)...)
+	}
+	if kinds&Bank != 0 {
+		found = append(found, bankSpans(text, lower)...)
+	}
+	if kinds&IDs != 0 {
+		found = append(found, idSpans(text, lower)...)
+	}
+	return found
 }
 
 // longestRun is the length of the longest string of characters keys are made
@@ -150,6 +178,7 @@ func containsAny(s string, literals []string) bool {
 // secret, or the whole match without groups. The expression runs only when the lower-case
 // text has one of the literals.
 type keyShape struct {
+	kinds    Kinds
 	run      int // needs a longestRun of this length, too
 	literals []string
 	re       *regexp.Regexp
@@ -157,7 +186,12 @@ type keyShape struct {
 }
 
 func shape(re string, literals ...string) keyShape {
-	return keyShape{literals: literals, re: regexp.MustCompile(re)}
+	return keyShape{kinds: Keys, literals: literals, re: regexp.MustCompile(re)}
+}
+
+func (k keyShape) of(kinds Kinds) keyShape {
+	k.kinds = kinds
+	return k
 }
 
 func (k keyShape) long(run int) keyShape {
@@ -195,7 +229,15 @@ var keyShapes = []keyShape{
 	shape(`do[opr]_v1_[0-9a-f]{32,}|dapi[0-9a-f]{32}|\bhv[sbr]\.[\w-]{20,}|sbp_[0-9a-f]{32,}|sb_secret_[\w-]{16,}|sntry[su]_[\w+/=-]{20,}|gl(?:sa|c)_[\w+/=-]{20,}|tskey-[\w-]{16,}|PMAK-[\w-]{20,}|NRAK-[A-Z0-9]{20,}`,
 		"_v1_", "dapi", "hvs.", "hvb.", "hvr.", "sbp_", "sb_secret_", "sntry", "glsa_", "glc_", "tskey-", "pmak-", "nrak-"),
 
+	shape(`(?i)(?:AccountKey|SharedAccessKey)=([\w+/]{20,}={0,2})`, "accountkey=", "sharedaccesskey="),
+	shape(`(?:\b|_)dp\.(?:pt|st|ct|sa|scim|audit)\.[\w.-]{40,}|nfp_\w{36,}|pscale_(?:tkn|oauth|pw)_[\w.=-]{32,}|(?:\b|_)pul-[0-9a-f]{40}|rubygems_[0-9a-f]{48}|HRKU-AA[\w-]{58}|(?:\b|_)AKCp\w{60,}|(?:\b|_)aio_[A-Za-z0-9]{28}`,
+		"dp.", "nfp_", "pscale_", "pul-", "rubygems_", "hrku-", "akcp", "aio_"),
+	shape(`sha256~[\w-]{43}|nvapi-[\w-]{40,}|lsv2_(?:pt|sk)_[\w]{32,}|tvly-[\w-]{20,}|(?:\b|_)fc-[0-9a-f]{32}|(?:\b|_)sk_[0-9a-f]{48}|ops_eyJ[\w=-]{40,}`, "sha256~", "nvapi-", "lsv2_", "tvly-", "fc-", "sk_", "ops_eyj"),
+	shape(`(?s)PuTTY-User-Key-File-.*?Private-Lines:[ \t]*\d+\s+(.*?)(?:$|\n[ \t\r>]*\n)`, "putty-user-key-file-"),
+
 	// Payments, chat and other services.
+	shape(`figd_[\w-]{20,}|(?:\b|_)pat[A-Za-z0-9]{14}\.[0-9a-f]{64}|pat-(?:na|eu|ap)\d-[0-9a-f-]{36}|tfp_[\w.=-]{40,}|xkeysib-[0-9a-f]{64}-\w{16}|(?:\b|_)[0-9a-f]{32}-us\d{1,2}(?:\b|_)`, "figd_", "pat", "tfp_", "xkeysib-", "-us"),
+	shape(`FLWSECK(?:_TEST)?-[\w-]{12,}|EZ[AT]K[A-Za-z0-9]{54}|shippo_(?:live|test)_[0-9a-f]{40}|(?:\b|_)EAAA[\w-]{56,}|access-(?:sandbox|development|production)-[0-9a-f-]{36}`, "flwseck", "ezak", "eztk", "shippo_", "eaaa", "access-"),
 	shape(`(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{10,}|whsec_[A-Za-z0-9+/=_-]{16,}`, "k_live_", "k_test_", "whsec_"),
 	shape(`creem_\w{16,}`, "creem_").when(mixed),
 	shape(`xox[a-z](?:\.xox[a-z])?-[\w-]{10,}|xapp-[\w-]{10,}`, "xox", "xapp-"),
@@ -224,10 +266,21 @@ var keyShapes = []keyShape{
 		raw, err := base64.RawStdEncoding.DecodeString(strings.TrimRight(v, "="))
 		return err == nil && strings.Contains(string(raw), ":")
 	}),
-	shape(`(?i)(?:^|\s)--(?:[a-z]+-)*(?:password|passwd|passphrase|token|secret|api-?key|access-key|secret-key|private-key)[ \t]+([^\s-]\S*)`, "--").when(literal),
-	shape(`(?i)<[\w.:-]*(?:password|passwd|secret|token|api-?key|private-?key)(?:\s[^<>]*)?>([^<\s][^<]*)</`, "</").when(literal),
-	shape(`(?:\b|_)sshpass[ \t]+-p[ \t]*(\S+)|(?:\b|_)mysql(?:dump|admin)?[ \t][^\n]*?-p([^\s-]\S*)`, "sshpass", "mysql").when(literal),
-	shape(`(?i)(?:\b|_)curl\b[^\n]*?\s(?:-u|--user)[ \t]*["']?[^\s:"']+:(\S+)`, "curl").when(literal),
+	shape(`(?i)(?:^|\s)--(?:[a-z]+-)*(?:password|passwd|passphrase)[ \t]+([^\s-]\S*)`, "--").when(literal).of(Passwords),
+	shape(`(?i)(?:^|\s)--(?:[a-z]+-)*(?:token|secret|api-?key|access-key|secret-key|private-key)[ \t]+([^\s-]\S*)`, "--").when(literal),
+	shape(`(?i)<[\w.:-]*(?:password|passwd)(?:\s[^<>]*)?>([^<\s][^<]*)</`, "</").when(literal).of(Passwords),
+	shape(`(?i)<[\w.:-]*(?:secret|token|api-?key|private-?key)(?:\s[^<>]*)?>([^<\s][^<]*)</`, "</").when(literal),
+	shape(`(?:\b|_)sshpass[ \t]+-p[ \t]*(\S+)|(?:\b|_)mysql(?:dump|admin)?[ \t][^\n]*?-p([^\s-]\S*)`, "sshpass", "mysql").when(literal).of(Passwords),
+	shape(`(?i)(?:\b|_)curl\b[^\n]*?\s(?:-u|--user)[ \t]*["']?[^\s:"']+:(\S+)`, "curl").when(literal).of(Passwords),
+	shape(`WIFI:(?:(?:\\.|[^;\\\n])*;)*?P:((?:\\.|[^;\\\n])+)`, "wifi:").of(Passwords),
+	shape(`(?i)otpauth://\S*?[?&]secret=([a-z2-7]+)`, "otpauth:").of(Passwords),
+
+	// Wallet keys with a prefix. The ones that prove themselves are in wallet.go.
+	shape(`(?:suiprivkey|nsec|ncryptsec)1[02-9ac-hj-np-z]{50,}|(?:SUIPRIVKEY|NSEC|NCRYPTSEC)1[02-9AC-HJ-NP-Z]{50,}|(?:\w+_x?sk|(?:\b|_)xprv)1[02-9ac-hj-np-z]{50,}`, "suiprivkey1", "nsec1", "ncryptsec1", "sk1", "xprv1").of(Wallets),
+	shape(`PVT_(?:K1|R1|WA)_[1-9A-HJ-NP-Za-km-z]{40,}|(?:\b|_)(?:edsk|spsk|p2sk)[1-9A-HJ-NP-Za-km-z]{50,}`, "pvt_", "edsk", "spsk", "p2sk").of(Wallets),
+	// A wallet file. Its password may be weak.
+	shape(`(?i)"ciphertext\\?"\s*:\s*\\?"([0-9a-f]{32,})`, "ciphertext").of(Wallets),
+	shape(`(?i)"ciphertext\\?"[^\x00]*?"mac\\?"\s*:\s*\\?"([0-9a-f]{64})`, "ciphertext").of(Wallets),
 }
 
 // mixed: a digit next to letters, which hyphenated words rarely have, and not
@@ -323,7 +376,7 @@ func headerSpans(text, lower string) []span {
 var credentialName = regexp.MustCompile(`(?i)(?:` +
 	`(passwords?|passwd|passphrase|passcode|passwort|pwd|pass|\bpw\b|密码|密碼|口令|пароль|contraseña|senha|mot de passe|パスワード|비밀번호)` +
 	`|(seed[ _-]?(?:phrase|words)|mnemonic(?:[ _-]?phrase)?|(?:secret[ _-]?)?recovery[ _-]?phrase|助记词|助記詞)` +
-	`|((?:api|access|secret|private|auth|client|bot|webhook|encryption|signing|master|session|refresh|service|deploy|consumer|shared|license|bearer)[ _-]?(?:key|token|secret|hash)|secret|密钥|密鑰|私钥|私鑰|令牌)` +
+	`|((?:api|access|secret|private|auth|client|bot|webhook|encryption|signing|master|session|refresh|service|deploy|consumer|shared|license|bearer)[ _-]?(?:key|token|secret|hash)|secret|cl[ée]s? d'api|密钥|密鑰|私钥|私鑰|令牌)` +
 	`|(token|[_-]key|\b[as]k\b)` +
 	`)([\w.-]*)(["'` + "`" + `*_\\)\]]{0,4})` +
 	`(?:([ \t]*)(=>|:=|=|:)[ \t]*` + // assigned
@@ -331,7 +384,7 @@ var credentialName = regexp.MustCompile(`(?i)(?:` +
 	`|\s*)`) // or just next to each other
 
 // nameParts has a part of every name above.
-var nameParts = []string{"pass", "pwd", "pw", "seed", "mnemonic", "recovery", "key", "token", "secret", "hash", "ak", "sk",
+var nameParts = []string{"pass", "pwd", "pw", "seed", "mnemonic", "recovery", "key", "token", "secret", "hash", "ak", "sk", "d'api",
 	"密", "口令", "助", "私", "令牌", "пароль", "contraseña", "senha", "パスワード", "비밀번호"}
 
 // Names that contain one of the words above but hold something else.
@@ -352,7 +405,7 @@ const (
 )
 
 // namedSpans finds values that follow the name of a credential.
-func namedSpans(text string) []span {
+func namedSpans(text string, kinds Kinds) []span {
 	var found []span
 	e := ends{text: text}
 	taken := 0 // everything before is part of a value
@@ -402,6 +455,19 @@ func namedSpans(text string) []span {
 		identifier := quoted || shouting || strings.Contains(name, "_") || camelCase(name) || strings.HasPrefix(strings.ToLower(name), "x-")
 		if kind == weak && (shouting && (assigned || prefix != "") || identifier && prefix != "" && strings.EqualFold(word, "token")) {
 			kind = strong
+		}
+
+		of := Keys
+		switch {
+		case kind == password:
+			of = Passwords
+		case kind == seedPhrase:
+			of = Wallets
+		case aboutKeys.MatchString(name): // a private key may open either
+			of |= Wallets
+		}
+		if kinds&of == 0 {
+			continue
 		}
 
 		v, quotes := e.valueAt(from)
@@ -498,7 +564,7 @@ func camelCase(s string) bool {
 func (e *ends) valueAt(i int) (v span, quoted bool) {
 	text := e.text
 	if strings.HasPrefix(text[i:], "[") { // a list
-		if n := strings.IndexByte(text[i:e.lineEnd(i)], ']'); n > 0 {
+		if n := strings.IndexByte(text[i:min(e.lineEnd(i), i+1024)], ']'); n > 0 {
 			return span{i + 1, i + n}, false
 		}
 	}
@@ -510,6 +576,7 @@ func (e *ends) valueAt(i int) (v span, quoted bool) {
 		end := e.lineEnd(open)
 		for k := open + 1; k < end; k++ {
 			switch {
+			case text[k] == '\'' && k-open < 256 && inWord(text, k): // it's, but don't read a long line for each name in it
 			case text[k] == text[open]:
 				return span{open + 1, k}, true
 			case text[k] != '\\' || k+1 == end:
@@ -524,6 +591,15 @@ func (e *ends) valueAt(i int) (v span, quoted bool) {
 		}
 	}
 	return span{i, e.wordEnd(i)}, false
+}
+
+// inWord reports a letter or digit on both sides of i, except for Chinese,
+// Japanese and Korean, which have no spaces.
+func inWord(text string, i int) bool {
+	in := func(r rune) bool { return r < 0x2e80 && (unicode.IsLetter(r) || unicode.IsDigit(r)) }
+	before, _ := utf8.DecodeLastRuneInString(text[:i])
+	behind, _ := utf8.DecodeRuneInString(text[i+1:])
+	return in(before) && in(behind)
 }
 
 // ends finds where words and lines end. It remembers the last answer, because
@@ -554,7 +630,8 @@ func (e *ends) find(last *span, i int, stop func(rune) bool) int {
 
 // Words that say what an otherwise ordinary string is.
 var (
-	aboutKeys   = regexp.MustCompile(`(?i)(?:priv(?:ate)?|secret|wallet)[\s_-]{0,3}keys?(?:\b|_)|\bpk\b|私钥|私鑰|密钥|приватн|clave privada|秘密鍵|개인키|\bwif\b|(?:\b|_)keypair`)
+	// Not the first line of a PEM block, which is no wallet.
+	aboutKeys   = regexp.MustCompile(`(?i)(?:priv(?:ate)?|secret|wallet)[\s_-]{0,3}keys?(?:[^\w-]|_|-[^-]|$)|\bpk\b|私钥|私鑰|密钥|приватн|clave privada|秘密鍵|개인키|\bwif\b|(?:\b|_)keypair`)
 	aboutSeeds  = regexp.MustCompile(`(?i)seed[ _-]?(?:phrase|words?|key)|\bseed(?:\s*[:=]|\s+is\b)|mnemonic|recovery[ _-]?(?:phrase|words)|secret[ _-]?phrase|助记词|助記詞|恢复词|мнемон|сид[ -]?фраз`)
 	longHex     = regexp.MustCompile(`(?:0[xX])?[0-9a-fA-F]{64,}`)
 	longBase58  = regexp.MustCompile(`[1-9A-HJ-NP-Za-km-z]{51,}`)
@@ -574,12 +651,12 @@ var fillers = map[string]bool{
 	"que": true, "los": true, "las": true, "por": true, "con": true, "para": true, "del": true, "como": true, "más": true, "les": true, "des": true, "une": true, "est": true, "pour": true, "dans": true, "qui": true, "pas": true, "avec": true, "não": true, "uma": true, "com": true, "der": true, "die": true, "das": true, "und": true, "ist": true, "nicht": true, "per": true, "che": true, "non": true, "della": true,
 }
 
-// contextSpans finds strings that are secret only because of the words around
-// them: raw wallet keys, seed phrases, and cloud keys without a prefix.
+// contextSpans finds wallet keys and seed phrases that are secret only because
+// of the words around them.
 func contextSpans(text, lower string, run int) []span {
 	var found []span
 	if (run >= 51 || strings.Contains(text, "[")) && aboutKeys.MatchString(text) {
-		for _, re := range []*regexp.Regexp{longHex, longBase58, byteArray} {
+		for _, re := range []*regexp.Regexp{longBase58, byteArray} {
 			for _, m := range re.FindAllStringIndex(text, -1) {
 				if !hashLabel.MatchString(text[max(0, m[0]-32):m[0]]) {
 					found = append(found, span{m[0], m[1]})
@@ -609,6 +686,12 @@ func contextSpans(text, lower string, run int) []span {
 			}
 		}
 	}
+	return found
+}
+
+// cloudKeySpans finds cloud keys without a prefix.
+func cloudKeySpans(text, lower string, run int) []span {
+	var found []span
 	exact := func(re *regexp.Regexp, ok func(string) bool) {
 		for _, m := range re.FindAllStringIndex(text, -1) {
 			if ok(text[m[0]:m[1]]) {
