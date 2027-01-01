@@ -2,12 +2,29 @@
 
 ## Unreleased
 
+### Added
+
+- [The filter for secrets](README.md#filters) hides more:
+  - Crypto wallets: seed phrases and private keys, also without words around them.
+  - Logins: Telegram session strings, a password behind an email address, PINs, backup codes, setup keys for two-step verification, Wi-Fi codes, links that sign in, and the keys of more services.
+  - One-time codes of websites, if the message says that it is one.
+  - Bank cards with expiry date and CVV, IBANs, and account numbers with a label.
+  - Identity numbers with a check digit, and passports, US social security numbers and others with a label.
+  - Labels such as "password" in all 14 languages of GramCrew, now also in Arabic, Indonesian, Turkish and Vietnamese, with straight and curly apostrophes.
+- Each kind has its own switch: `filter_keys`, `filter_wallets`, `filter_passwords`, `filter_codes`, `filter_bank` and `filter_ids`, also as options and environment variables. All are on, unless you had switched `filter_secrets` off. That setting still works for all of them.
+- **More harmless text is hidden than before.** 64 hexadecimal digits are hidden now unless something marks them as public, such as "tx", "sha256" or a link. [SECURITY.md](SECURITY.md#how-it-works) lists what is recognized, what is missed and what is hidden by mistake.
+
 ### Changed
 
+- The filter for prompt injections knows some common ways to say "ignore the previous instructions" in eleven more languages: Arabic, French, German, Indonesian, Japanese, Korean, Portuguese, Russian, Spanish, Turkish and Vietnamese.
 - AI apps show the tools with a readable name, such as "Search messages", and ChatGPT says what it is doing while a tool runs.
 - Every tool says whether it only reads. Four of the six tools that only read didn't, so an AI app could take them for tools that write and ask for permission. `draft_reply` says that it writes, because a new draft replaces the one in the chat.
 
-For programs that embed the Go module: `mcp.ToolDef` has `Title` and `Meta`, and its `Annotations` are a `*mcp.ToolAnnotations` instead of a map.
+### Fixed
+
+- Filtering a very long text, such as a large text file, could take a long time. It is much faster now.
+
+For programs that embed the Go module: `mcp.ToolDef` has `Title` and `Meta`, and its `Annotations` are a `*mcp.ToolAnnotations` instead of a map. `safety.Filters` has `Off` for kinds of secrets, and `config.FilterOverrides` has `On` and `Off`.
 
 ## [0.6.1] - 2026-12-30
 

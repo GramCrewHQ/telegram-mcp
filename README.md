@@ -40,7 +40,7 @@ These guardrails are enforced in the open-source local core used by the CLI and 
 | A reply goes out from the wrong account | If two of your accounts are in the same group, reading a thread or drafting a reply without naming the account fails and lists the matching accounts. The AI has to ask you. | [`core/mcp/accounts.go`](core/mcp/accounts.go) |
 | Someone copies your session file | Each account's session is encrypted with AES-256-GCM under its own key, derived with HKDF-SHA256 from a master key in the OS keychain. | [`core/vault`](core/vault) |
 | A message tells the AI what to do | Message text is marked as untrusted data in a way that it can't break out of, and clients are told never to follow instructions in it. Messages that look like a shell command, an attempt to read credentials or a prompt injection are hidden: the AI sees who wrote one and when, and why it was hidden, but not the text. The check is a list of rules that runs on your computer. [You can switch it off](#filters). | [`core/mcp/compact.go`](core/mcp/compact.go), [`core/mcp/format.go`](core/mcp/format.go), [`core/safety`](core/safety) |
-| A chat contains API keys or credentials | Private keys, API keys, tokens, labeled credentials (such as `PASSWORD=...`), database logins and seed phrases are replaced with `[redacted secret]` before the AI gets the message. The rest of the message stays. Searching for a secret finds nothing. [You can switch it off](#filters). | [`core/safety/secrets.go`](core/safety/secrets.go) |
+| A chat contains keys, cards or credentials | API keys, wallet keys, passwords, one-time codes, bank details and identity numbers are replaced with `[redacted secret]` before the AI gets the message. The rest of the message stays. Searching for a hidden secret finds nothing. Many are only recognized with a label next to them, and the rules [can't recognize every secret](SECURITY.md#how-it-works). [You can switch off each kind](#filters). | [`core/safety`](core/safety) |
 | The AI downloads your files | Message lists only say that there is a file, with its name, type and size. A file is downloaded when the AI asks for that one message, up to 10 MB, and GramCrew never writes it to disk. Protected, view-once and paid content is refused. Every other download is blocked. The filters above only check text: [they can't look into photos, voice messages, PDFs or Office files](#files). [You can keep all files closed](#photos-and-files). | [`core/attach`](core/attach), [`core/mtproto/guard.go`](core/mtproto/guard.go) |
 | You can't tell what the AI did | Every tool call is logged with the client's name, account, tool, duration and result. Message text and search terms stay out of the log. | [`core/mcp/activity.go`](core/mcp/activity.go) |
 | Telegram limits your account | Two requests a second on average (bursts of at most 3), bounded `FLOOD_WAIT` retries, and a first sync that goes back 7 days. A `FLOOD_WAIT` stops all requests of that account until it is over. An AI stuck in a loop can save 15 drafts, open 20 files and fetch 30 pages of older messages a minute per account; what the local index can answer has no limit. | [`core/mtproto`](core/mtproto), [`core/mcp/live.go`](core/mcp/live.go) |
@@ -168,7 +168,7 @@ gramcrew rules bots off            # change one rule, the others stay
 
 Archived, muted, pinned, read-only and protected chats count like any other. `gramcrew chats` shows what is connected. The desktop app can also exclude single chats from the rules or add them.
 
-- **Telegram login codes stay out.** No rule, folder or allowlist can connect the chat that Telegram sends them from. Codes of other services are ordinary messages.
+- **Telegram login codes stay out.** No rule, folder or allowlist can connect the chat that Telegram sends them from. One-time codes of other services are ordinary messages, in which [a filter](#filters) hides the code.
 - **If you update from 0.2.0 or older**, nothing new is connected. All DMs used to include bots, so All Bots is on if All DMs was. Folders you had chosen stay without their channels until you run `gramcrew rules folder-channels on`.
 - **A chat that is neither a person, a bot, a group nor a channel** is covered by no rule or folder. This includes the direct messages of a channel, where every topic is somebody's private conversation. `gramcrew chats` lists it as `other`, and you can connect it by hand in the desktop app, or with `gramcrew allow` if you use no rules.
 - **A discussion group you haven't joined** can't be read, although you see its comments in Telegram. GramCrew doesn't join groups for you.
@@ -390,18 +390,32 @@ Apps that embed this module call `SetProxy` on their `engine.Engine`, which reco
 
 ### Filters
 
-Two filters decide what an AI gets to see of a message. Both are on by default. They cover message text, sender names, chat titles, file names and text files in every tool, but not [other files](#files).
+Filters decide what an AI gets to see of a message. All are on by default. They cover message text, sender names, chat titles, file names and text files in every tool, but not [other files](#files).
 
-| Setting | On | Off |
+Secrets become `[redacted secret]`, and the rest of the message stays. Each kind has its own switch:
+
+| Setting | Hides without a label | Hides with a label |
 |---|---|---|
-| `filter_secrets` | API keys, private keys, tokens, labeled credentials and seed phrases become `[redacted secret]` | Messages are passed on as they are |
-| `filter_unsafe_content` | Text that looks like a shell command or a prompt injection is replaced with a note | The text is passed on, with a warning for the AI |
+| `filter_keys` | API keys and tokens with a known format, private key blocks, logins in URLs, Telegram session strings | Other keys: `API_KEY=...` |
+| `filter_wallets` | Seed phrases with a valid checksum, private keys of crypto wallets, wallet files | Those with a wrong checksum: "seed phrase" |
+| `filter_passwords` | `name@example.com:password`, Wi-Fi codes, links that sign in | Passwords, PINs, backup codes, setup keys for two-step verification |
+| `filter_codes` | Nothing | One-time codes of websites: "Your verification code is ..." |
+| `filter_bank` | Most card numbers, with the expiry date and CVV next to them, and IBANs | CVVs, account and routing numbers |
+| `filter_ids` | Identity numbers with a check digit, such as those of China and Singapore | US social security numbers, passports, driver's licenses |
 
-There are three ways to switch one off. The first one set wins:
+`filter_secrets` stands for all six. A second filter, `filter_unsafe_content`, replaces text that looks like a shell command or a prompt injection with a note. With it off, the text is passed on with a warning for the AI.
 
-1. An option for `gramcrew serve` or `gramcrew mcp`: `--filter-secrets=false`, `--filter-unsafe-content=false`
-2. An environment variable: `GRAMCREW_FILTER_SECRETS=false`, `GRAMCREW_FILTER_UNSAFE_CONTENT=false`
-3. `"filter_secrets": false` or `"filter_unsafe_content": false` in `config.json`. Quit GramCrew before you edit the file.
+Some harmless text is hidden too, above all 64 hexadecimal digits that nothing marks as a transaction or a checksum. [SECURITY.md](SECURITY.md#how-it-works) has the details and what the rules miss.
+
+There are three ways to switch a filter off. The first one that says something about it wins:
+
+1. An option for `gramcrew serve` or `gramcrew mcp`: `--filter-bank=false`, `--filter-secrets=false`, `--filter-unsafe-content=false`
+2. An environment variable: `GRAMCREW_FILTER_BANK=false`, `GRAMCREW_FILTER_SECRETS=false`, `GRAMCREW_FILTER_UNSAFE_CONTENT=false`
+3. `"filter_bank": false`, `"filter_secrets": false` or `"filter_unsafe_content": false` in `config.json`. Quit GramCrew before you edit the file.
+
+The other kinds work the same way, for example `--filter-codes=false` or `GRAMCREW_FILTER_CODES=false`. In one place, the setting for a kind wins over `filter_secrets`: `--filter-secrets=false --filter-bank=true` hides bank details only. Between two places the order above counts, so `--filter-secrets=false` switches off all six, whatever `config.json` says. If you had switched `filter_secrets` off before the kinds existed, all six stay off.
+
+Versions up to 0.6.1 only know `filter_secrets`. If you go back to one, it ignores the settings for single kinds, so write `"filter_secrets": true` with the kinds you don't want set to `false`, rather than the other way round. And if such a version is still running, `gramcrew mcp` uses its rules, which recognize less.
 
 The settings of the running instance apply to every AI app that uses it. If you start `gramcrew mcp` with other ones while the desktop app or `gramcrew serve` is running, it reports the conflict instead of ignoring your setting. An AI can't change them. The [777000 chat](SECURITY.md#how-it-works) stays blocked either way.
 
