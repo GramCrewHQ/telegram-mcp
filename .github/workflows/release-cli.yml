@@ -27,6 +27,13 @@ jobs:
             python3 -m pip install --target "$PYTHONPATH" PyYAML==6.0.3
           fi
           bash scripts/validate-bundles.sh "$GITHUB_REF_NAME"
+      - name: Test release notes
+        run: bash scripts/test-release-notes.sh
+      - name: Validate release notes
+        run: |
+          status=0
+          bash scripts/extract-release-notes.sh "$GITHUB_REF_NAME" > /dev/null || status=$?
+          case "$status" in 0|3) ;; *) exit "$status" ;; esac
       - run: go vet ./...
       - run: go test -race -count=1 ./...
 
@@ -84,7 +91,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          FLAGS=(--verify-tag --title "gramcrew ${GITHUB_REF_NAME#v}" --generate-notes)
+          FLAGS=(--verify-tag --title "gramcrew ${GITHUB_REF_NAME#v}")
+          status=0
+          bash scripts/extract-release-notes.sh "$GITHUB_REF_NAME" > "$RUNNER_TEMP/release-notes.md" || status=$?
+          case "$status" in
+            0) FLAGS+=(--notes-file "$RUNNER_TEMP/release-notes.md") ;;
+            3) FLAGS+=(--generate-notes) ;; # No changelog entry for this prerelease.
+            *) exit "$status" ;;
+          esac
           case "$GITHUB_REF_NAME" in *-*) FLAGS+=(--prerelease) ;; esac
           gh release create "$GITHUB_REF_NAME" dist/* "${FLAGS[@]}"
 
