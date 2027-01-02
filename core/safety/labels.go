@@ -148,15 +148,3 @@ func plain(r rune) rune {
 	}
 	return r
 }
-
-// orPlainAll is orPlain for the literals that announce an expression. It must not
-// be used for one that is part of ordinary words without its accents, such as
-// "mã" in "March": the expressions are slow.
-func orPlainAll(literals ...string) []string {
-	for _, l := range literals {
-		if p := strings.Map(plain, l); p != l {
-			literals = append(literals, p)
-		}
-	}
-	return literals
-}

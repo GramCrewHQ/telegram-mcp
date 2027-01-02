@@ -77,13 +77,9 @@ var (
 	currencyFirst = regexp.MustCompile(`^\d+ ?(?:[A-Z]{3,4}|[€$£¥₽]) ?\d+(?:[^\d-]|$)`)
 	routingLabel  = regexp.MustCompile(`(?i)routing|\baba\b`)
 	cardWithoutNo = regexp.MustCompile(`卡[^\p{Han}]*$`)
-	accountWords  = orPlainAll("rek", "khoản", "stk", "số tk", "hesap", "hesab", "حساب", "acc", "a/c", "aba", "routing", "sort", "bsb", "transit", "cuenta", "clabe", "conta", "compte", "konto", "р/с", "к/с", "сч", "账", "帐", "賬", "帳", "卡号", "银行卡", "储蓄卡", "借记卡", "信用卡", "口座", "계좌")
 )
 
-func accountSpans(text, lower string) []span {
-	if !containsAny(lower, accountWords) {
-		return nil
-	}
+func accountSpans(text string) []span {
 	var found []span
 	add := func(re *linear, near bool) {
 		for m := range re.find(text) {
@@ -180,11 +176,10 @@ var (
 	passport = linearly(labelPattern(`(?i)(?:` + passportNames + `|passports?|护照|護照|паспорт\p{L}*|pasaporte|passaporte|passeport|reisepass(?:nummer)?|パスポート|旅券|여권)` + number + `(?:号码?|號碼?|番号|\s?번호|\s+номер|\s+серия)?` + whose + gives + verb + `?` + gives + `(\d{4} \d{6}|\d{2} ?\d{2},?\s+номер:?\s+\d{6}|\d{2} \d{2} \d{6}|(?-i:[A-Za-z]{1,2} \d{6,8}|[A-Z0-9]{6,10}|[a-z]{1,3}\d{6,8}[a-z]?))`))
 	idLabel  = linearly(labelPattern(`(?i)(?:` + idNames + `|(?:\b|_)(?:national|identity|citizen)(?: (?:id|card|numbers?|no\b\.?)){1,3}|(?:\b|_)id card` + number + `|(?:\b|_)national insurance` + number + `|(?:\b|_)(?:driver(?:['\x60]?s|s')?|driving) licen[cs]e` + number + `|(?:\b|_)(?:dni|nie|nif|cpf|curp|nric|nino|hkid|aadhaar|aadhar|steuer-?id)(?:\b|_)` + number + `|(?:\b|_)codice fiscale|(?:\b|_)personalausweis(?:nummer)?|carte d['\x60]identité|documento de identidad|снилс|身份证(?:号码?)?|身分證(?:字號|號碼?)?|证件号码?|證件號碼?|驾驶证号?|マイナンバー|個人番号|주민등록번호|운전면허\s?번호)` +
 		whose + gives + verb + `?` + gives + `((?-i:\d{4} \d{4} \d{4}|\d{3}-\d{3}-\d{3} \d{2}|[A-Z]{2} \d{2} \d{2} \d{2} [A-Z]|[a-z]{1,5}\d{4,}[a-z]?|\d{6,}[a-z]|[A-Z]{0,5}\d[\dA-Z.-]{3,20}[\dA-Z]))`))
-	pan     = linearly(regexp.MustCompile(`(?i)(?:\b|_)pan(?: card)?(?:\b|_)` + number + gives + verb + `?` + gives + `((?-i:[A-Z]{5}\d{4}[A-Z]))`)) // tax number in India
-	idWords = orPlainAll("pasaport", "paspor", "chiếu", "جواز", "ktp", "nik", "cccd", "cmnd", "cước", "chứng minh", "lái xe", "kimlik", "tckn", "nüfus", "ehliyet", "هوي", "قومي", "رخص", "قام", "ausweis", "führerschein", "cédula", "conduc", "condui", "carteira", "cnh", "rg:", "rg :", "rg n", "удостоверени", "免許", "ssn", "social", "pass", "pasaporte", "reisepass", "护照", "護照", "паспорт", "パスポート", "旅券", "여권", "national", "identi", "citizen", "id card", "licen", "dni", "nie", "nif", "cpf", "curp", "nric", "nino", "hkid", "aadha", "pan", "steuer", "codice", "personalausweis", "снилс", "身份", "身分", "证件", "證件", "驾驶", "マイナンバー", "個人番号", "주민", "면허")
+	pan = linearly(regexp.MustCompile(`(?i)(?:\b|_)pan(?: card)?(?:\b|_)` + number + gives + verb + `?` + gives + `((?-i:[A-Z]{5}\d{4}[A-Z]))`)) // tax number in India
 )
 
-func idSpans(text, lower string) []span {
+func idSpans(text string) []span {
 	var found []span
 	if strings.ContainsFunc(text, isDigit) {
 		for _, shape := range idShapes {
@@ -194,9 +189,6 @@ func idSpans(text, lower string) []span {
 				}
 			}
 		}
-	}
-	if !containsAny(lower, idWords) {
-		return found
 	}
 	valid := func(text string, m []int) bool {
 		v := text[m[len(m)-2]:m[len(m)-1]]

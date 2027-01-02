@@ -13,48 +13,38 @@ import (
 // length and check digit. The others are only digits, so a label must say what
 // they are.
 
-func bankSpans(text, lower string) []span {
+func bankSpans(text string) []span {
 	found := ibanSpans(text)
 	if cards := cardSpans(text, found); len(cards) > 0 {
 		found = append(found, cards...)
 		found = append(found, cardDetails(text, cards)...)
 	}
-	if containsAny(lower, cvvLiterals) {
-		for _, v := range valueSpans(text, cvv, nil) {
-			if text[v.start-1] == '2' { // CVV2123 is CVV2 and 123, or CVV and 2123
-				v.start--
-			}
-			found = append(found, v)
+	for _, v := range valueSpans(text, cvv, nil) {
+		if text[v.start-1] == '2' { // CVV2123 is CVV2 and 123, or CVV and 2123
+			v.start--
 		}
+		found = append(found, v)
 	}
-	return append(found, accountSpans(text, lower)...)
+	return append(found, accountSpans(text)...)
 }
 
-func passwordSpans(text, lower string) []span {
-	found := loginSpans(text, lower)
-	if containsAny(lower, pinLiterals) {
-		found = append(found, valueSpans(text, pin, isPIN)...)
-	}
-	if containsAny(lower, pinFirstLiterals) {
-		found = append(found, valueSpans(text, pinFirst, func(text string, m []int) bool {
-			label := text[m[3]:m[1]]
-			if pin := pinAtEnd.FindStringIndex(label); pin != nil && otherPin.MatchString(label[:pin[0]]) {
-				return false
-			}
-			// In India, a PIN code of six digits is a postcode.
-			return m[3]-m[2] != 6 || !postcodeEnd.MatchString(label)
-		})...)
-	}
-	if containsAny(lower, backupLiterals) {
-		found = append(found, backupCodeSpans(text)...)
-	}
-	return found
+func passwordSpans(text string) []span {
+	found := valueSpans(text, pin, isPIN)
+	found = append(found, valueSpans(text, pinFirst, func(text string, m []int) bool {
+		label := text[m[3]:m[1]]
+		if pin := pinAtEnd.FindStringIndex(label); pin != nil && otherPin.MatchString(label[:pin[0]]) {
+			return false
+		}
+		// In India, a PIN code of six digits is a postcode.
+		return m[3]-m[2] != 6 || !postcodeEnd.MatchString(label)
+	})...)
+	return append(found, backupCodeSpans(text)...)
 }
 
 func isWordRune(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }
 
 // gives stands between a label and its value.
-const gives = "(?:[\\s\"'`*_()\\[\\]<>|,#:=-]|是|为|為|は|が|는|은|→){0,8}"
+const gives = "(?:[\\s\"'`*_()\\[\\]<>|,#:=\\\\-]|是|为|為|は|が|는|은|→){0,10}"
 
 // whose is what a label can say before its value: "PIN (ATM)", "PIN for the
 // door is".
@@ -297,13 +287,11 @@ const notInWord = `(?:^|[^\p{Latin}\p{Cyrillic}])`
 var (
 	cvv = linearly(labelPattern(`(?i)(?:` + notInWord + `(?:cvv2?|cvc2?|cvn2?)(?:\s?[/|]\s?(?:cvv2?|cvc2?|cvn2?))?(?:[\s_-]?(?:code|number|no\.?|码|碼))?|安全码|安全碼|セキュリティコード|보안\s?코드|security[ _-]?code|código de (?:seguridad|segurança)|code de sécurité|card verification (?:code|number|value)|` + cvvNames + `)` +
 		whose + gives + verb + `?` + gives + `(\d{3,4})`))
-	cvvLiterals = orPlainAll("keamanan", "mã bảo mật", "mã an toàn", "güvenlik", "أمان", "امان", "prüfnummer", "безопасности", "cvv", "cvc", "cvn", "安全码", "安全碼", "セキュリティ", "보안", "security", "seguran", "segurid", "sécurité", "card ver")
 
 	// Groups: words before the label, the label, "code", words after it, what
 	// stands before the value, the value.
 	pin = linearly(labelPattern(`(?i)(?:` + notInWord + `|_)(pin(?:'(?:im|in|iniz|imiz)|ku|mu)?|пин|暗証|핀|` + pinNames + `)([\s_-]{0,2}(?:code|number|no\.?|码|碼|код\p{L}*|番号|コード|번호|nummer|kod(?:unuz|um|u)?|numara\p{L}*)|code|码|碼)?` +
 		`(` + whose + `)(` + gives + `(?:(?:` + verb + `|to|->)` + gives + `)?)(\d{4,8})`))
-	pinLiterals = []string{"mã truy", "ma truy", "pin", "пин", "暗証", "핀", "السري", "التعريف"}
 
 	// A pin on a map or a board, or of a chip.
 	otherPin = linearly(regexp.MustCompile(`(?i)(?:\b(?:map|location|drop(?:ped)?|gpio|push|hair|bowling|lapel|safety)(?:\s+a)?|地图|地圖|图钉)[\s_-]*$`))
@@ -317,10 +305,9 @@ var (
 
 // "1234 is your PIN"
 var (
-	pinFirst         = linearly(regexp.MustCompile(`(?i)(?:^|[^\d.,:/-])(\d{4,8})[\s"'*]*(?:(?:\b|_)(?:is|es|est|ist)(?:\b|_)|是|это)[ \t]*(?:your|my|the|our|tu|su|votre|ihr|mein|您的|我的|你的|ваш|мой)[ \t]*(?:[\p{L}'-]{1,24}[ \t]+){0,3}?(?:pin(?:[ -]code)?(?:\b|_)|passcode|password|密码|密碼|пин|пароль|contraseña|senha|passwort|mot de passe)`))
-	pinAtEnd         = regexp.MustCompile(`(?i)pin(?:[ -]code)?\W*$`)
-	postcodeEnd      = regexp.MustCompile(`(?i)(?:your|my|the|our)[ \t]+(?:(?:postal|area|local|city|delivery)[ \t]+)?pin[ -]code\W*$`)
-	pinFirstLiterals = []string{"pin", "pass", "密码", "密碼", "пин", "пароль", "contraseña", "senha"}
+	pinFirst    = linearly(regexp.MustCompile(`(?i)(?:^|[^\d.,:/-])(\d{4,8})[\s"'*]*(?:(?:\b|_)(?:is|es|est|ist)(?:\b|_)|是|это)[ \t]*(?:your|my|the|our|tu|su|votre|ihr|mein|您的|我的|你的|ваш|мой)[ \t]*(?:[\p{L}'-]{1,24}[ \t]+){0,3}?(?:pin(?:[ -]code)?(?:\b|_)|passcode|password|密码|密碼|пин|пароль|contraseña|senha|passwort|mot de passe)`))
+	pinAtEnd    = regexp.MustCompile(`(?i)pin(?:[ -]code)?\W*$`)
+	postcodeEnd = regexp.MustCompile(`(?i)(?:your|my|the|our)[ \t]+(?:(?:postal|area|local|city|delivery)[ \t]+)?pin[ -]code\W*$`)
 )
 
 // isPIN tells a PIN from a verb, a place and a postcode.
@@ -350,8 +337,6 @@ func isPIN(text string, m []int) bool {
 var (
 	backupLabel = linearly(labelPattern(`(?i)(?:` + backupNames + `)|(?:backup|back-up|recovery|emergency|scratch)[ _-]?(?:verification[ _-]?|login[ _-]?)?codes?|备用(?:验证)?码|備用(?:驗證)?碼|备份码|備份碼|恢复(?:代)?码|恢復(?:代)?碼|救援码|резервны\p{L}+\s+код\p{L}*|код\p{L}*\s+восстановления` +
 		`|códigos? de (?:respaldo|recuperación|recuperação|backup|reserva)|codes? de (?:secours|récupération)|(?:backup|ersatz|wiederherstellungs)-?codes?|(?:バックアップ|リカバリー|復旧)\s?コード|(?:백업|복구)\s?코드`))
-	backupLiterals = orPlainAll("cadangan", "pemulihan", "dự phòng", "khôi phục", "sao lưu", "yedek", "kurtarma", "استرداد", "استعادة", "احتياطي", "復原", "还原", "notfall", "backup", "back-up", "recovery", "emergency", "scratch", "备用", "備用", "备份", "備份", "恢复", "恢復", "救援", "резервн", "восстановлен", "códigos de", "código de", "codes de", "code de", "ersatz", "wiederherstellung", "コード", "코드")
-
 	// Words may stand between the label and the codes if they end like this.
 	backupIntro = regexp.MustCompile(`(?i)[:=\n]|\b(?:are|is|son|sont|sind|adalah|la)\b|là|هي|是|为|為|は`)
 	backupFor   = regexp.MustCompile(`(?i)^[ \t]+for((?:[ \t]+[a-z]\w*){1,3})[ \t]`)
@@ -556,12 +541,10 @@ var (
 	// What a one-time code can have besides the name of a service.
 	codeFor   = labelPattern(`(?i)bank|transa\p{L}*|giao dịch`)
 	aboutCode = linearly(labelPattern(`(?i)(?:^|[^\p{L}])(?:request|session|error|status|expir\p{L}*|valid\p{L}*|date|time|length|id|lỗi|hata|kesalahan)(?:[^\p{L}]|$)|خط[أا]`))
-
-	oneTimeLiterals = append(orPlainAll("kode", "mã xác", "mã otp", "mã đăng", "mã kích", "mã bảo", "của bạn", "của quý khách", "kod", "رمز", "كود", "kullanimlik", "einmal", "코드", "code", "otp", "password", "passcode", "pin", "码", "碼", "код", "código", "コード", "番号", "パスワード", "인증", "확인", "动态", "verification", "verify", "2fa", "mfa", "enter ", "use "), "mã")
 )
 
-func oneTimeCodeSpans(text, lower string) []span {
-	if !containsAny(lower, oneTimeLiterals) || !strings.ContainsFunc(text, isDigit) {
+func oneTimeCodeSpans(text string) []span {
+	if !strings.ContainsFunc(text, isDigit) {
 		return nil
 	}
 	number := func(text string, m []int) bool { return !counted.MatchString(text[m[len(m)-1]:]) }

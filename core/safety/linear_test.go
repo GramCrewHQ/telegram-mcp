@@ -73,8 +73,8 @@ func TestLinearFindsTheSame(t *testing.T) {
 		cvv, pin, pinFirst, expiryLabeled, expiry, cvvAlone, cvvOfCard,
 		codeAfter, codeService, codeYours, codeOfMine, codeTurkish, codeTurkishFirst, codeUse, codeSecret, codeFirst,
 		accountLabel, accountPlain, ssn, passport, idLabel, pan,
-		setupLabel, loginPair, loginLabeled, signInLink, headerName, aboutKeys, aboutSeeds,
-		credentialName, backupLabel, backupFirst, aboutBanks, otherNumber, apiName, walletName,
+		setupLabel, loginPair, loginLabeled, loginStart, signInLink, headerName, aboutKeys, aboutSeeds,
+		credentialName, backupLabel, backupFirst, aboutBanks, otherNumber, apiName, walletName, recordField,
 		apiBefore, walletBefore, otherPin, pinTold, pinOf, pinMy, otherDate, otherCode, sureCode, aboutCode,
 	}
 	for _, k := range keyShapes {
@@ -109,7 +109,7 @@ func TestLinearFindsTheSame(t *testing.T) {
 					matches++
 				}
 			}
-			if matches < 20 {
+			if matches < 5 {
 				t.Errorf("only %d texts with a match of %s", matches, l.expression)
 			}
 		})

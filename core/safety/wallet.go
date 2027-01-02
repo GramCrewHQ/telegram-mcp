@@ -90,6 +90,10 @@ func seedSpans(text string) []span {
 // betweenSeedWords: white space, punctuation and the number of the next word,
 // but nothing that only code has.
 func betweenSeedWords(gap string) bool {
+	if len(gap) > 256 {
+		return false
+	}
+	gap = escapedQuotes.Replace(gap)
 	if gap == "" || len(gap) > 64 || strings.ContainsAny(gap, "=<>{}\\;&$%!?@+") {
 		return false
 	}
@@ -103,6 +107,9 @@ func betweenSeedWords(gap string) bool {
 	}
 	return digits <= 2
 }
+
+// escapedQuotes are those of an array in a string of JSON.
+var escapedQuotes = strings.NewReplacer(`\\\"`, `"`, `\"`, `"`)
 
 func distinct(numbers []uint16) int {
 	seen := map[uint16]bool{}

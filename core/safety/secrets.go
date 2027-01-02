@@ -130,7 +130,7 @@ func legible(s string) (text string, at []int32) {
 // secretSpans finds the secrets of these kinds. What looks like two kinds is
 // found by the rules of both, so no kind depends on another one being on.
 func secretSpans(text string, kinds Kinds) []span {
-	lower := strings.ToLower(text) // for literals only: offsets can differ
+	lower := lowerCase(text) // for literals only: offsets can differ
 	run := longestRun(text)
 	var found []span
 	for i := range keyShapes {
@@ -155,8 +155,10 @@ func secretSpans(text string, kinds Kinds) []span {
 		found = append(found, sessionSpans(text, lower, run)...)
 		found = append(found, cloudKeySpans(text, lower, run)...)
 	}
-	if kinds&(Keys|Wallets|Passwords) != 0 && containsAny(lower, nameParts) {
-		found = append(found, namedSpans(text, kinds)...)
+	var named []span
+	if kinds&(Keys|Wallets|Passwords) != 0 {
+		named = namedSpans(text, kinds)
+		found = append(found, named...)
 	}
 	if kinds&Wallets != 0 {
 		if run >= 28 || strings.Contains(text, "[") {
@@ -168,20 +170,23 @@ func secretSpans(text string, kinds Kinds) []span {
 		found = append(found, seedSpans(text)...)
 		found = append(found, exceptAPIKeys(text, kinds, contextSpans(text, lower, run))...)
 	}
+	if kinds&^IDs != 0 { // what is next to a user can be of any other kind
+		found = append(found, loginSpans(text, lower, kinds, named)...)
+	}
 	if kinds&Passwords != 0 {
-		found = append(found, passwordSpans(text, lower)...)
+		found = append(found, passwordSpans(text)...)
 	}
 	if kinds&(Passwords|Keys|Wallets) != 0 {
-		found = append(found, setupSpans(text, lower, kinds)...)
+		found = append(found, setupSpans(text, kinds)...)
 	}
 	if kinds&Codes != 0 {
-		found = append(found, oneTimeCodeSpans(text, lower)...)
+		found = append(found, oneTimeCodeSpans(text)...)
 	}
 	if kinds&Bank != 0 {
-		found = append(found, bankSpans(text, lower)...)
+		found = append(found, bankSpans(text)...)
 	}
 	if kinds&IDs != 0 {
-		found = append(found, idSpans(text, lower)...)
+		found = append(found, idSpans(text)...)
 	}
 	return found
 }
@@ -334,14 +339,15 @@ var keyShapes = []keyShape{
 	shape(`(?:\b|_)sshpass[ \t]+-p[ \t]*(\S+)|(?:\b|_)mysql(?:dump|admin)?[ \t][^\n]*?-p([^\s-]\S*)`, "sshpass", "mysql").when(literal).of(Passwords),
 	shape(`(?i)(?:\b|_)curl\b[^\n]*?\s(?:-u|--user)[ \t]*["']?[^\s:"']+:(\S+)`, "curl").when(literal).of(Passwords),
 	shape(`WIFI:(?:(?:\\.|[^;\\\n])*;)*?P:((?:\\.|[^;\\\n])+)`, "wifi:").of(Passwords),
+	shape(`WIFI:(?:(?:\\+[^\\\n]|[^;\\\n])*;)*?P:((?:\\+[^\\\n]|[^;\\\n])+)`, "wifi:").of(Passwords), // in a string of JSON
 	shape(`(?i)otpauth://\S*?[?&]secret=([a-z2-7]+)`, "otpauth:").of(Passwords),
 
 	// Wallet keys with a prefix. The ones that prove themselves are in wallet.go.
 	shape(`(?:suiprivkey|nsec|ncryptsec)1[02-9ac-hj-np-z]{50,}|(?:SUIPRIVKEY|NSEC|NCRYPTSEC)1[02-9AC-HJ-NP-Z]{50,}|(?:\w+_x?sk|(?:\b|_)xprv)1[02-9ac-hj-np-z]{50,}`, "suiprivkey1", "nsec1", "ncryptsec1", "sk1", "xprv1").of(Wallets),
 	shape(`PVT_(?:K1|R1|WA)_[1-9A-HJ-NP-Za-km-z]{40,}|(?:\b|_)(?:edsk|spsk|p2sk)[1-9A-HJ-NP-Za-km-z]{50,}`, "pvt_", "edsk", "spsk", "p2sk").of(Wallets),
 	// A wallet file. Its password may be weak.
-	shape(`(?i)"ciphertext\\?"\s*:\s*\\?"([0-9a-f]{32,})`, "ciphertext").of(Wallets),
-	shape(`(?i)"ciphertext\\?"[^\x00]*?"mac\\?"\s*:\s*\\?"([0-9a-f]{64})`, "ciphertext").of(Wallets),
+	shape(`(?i)"ciphertext\\{0,3}"\s*:\s*\\{0,3}"([0-9a-f]{32,})`, "ciphertext").of(Wallets),
+	shape(`(?i)"ciphertext\\{0,3}"[^\x00]*?"mac\\{0,3}"\s*:\s*\\{0,3}"([0-9a-f]{64})`, "ciphertext").of(Wallets),
 }
 
 // mixed: a digit next to letters, which hyphenated words rarely have, and not
@@ -384,6 +390,11 @@ var (
 	address = regexp.MustCompile(`^(?:0x[0-9a-fA-F]{40}|T[1-9A-HJ-NP-Za-km-z]{33}|[EUk]Q[\w-]{46}|[1-9A-HJ-NP-Za-km-z]{32,44})$`)
 )
 
+var (
+	ticker      = regexp.MustCompile(`^[A-Z]{2,6}$`)
+	sureAddress = regexp.MustCompile(`^(?:0x[0-9a-fA-F]{40}|T[1-9A-HJ-NP-Za-km-z]{33}|[EUk]Q[\w-]{46})$`)
+)
+
 // literal reports whether v can be a credential at all.
 func literal(v string) bool {
 	v = head(v)
@@ -391,7 +402,27 @@ func literal(v string) bool {
 	return v != "" && !variable.MatchString(v) && !masked.MatchString(v)
 }
 
-var headerName = linearly(regexp.MustCompile(`(?i)(?:\b|_)(?:authorization|(?:set-)?cookie)\b(?:["'\\]{0,3}[ \t]*[:=][ \t]*["'\\]{0,3}|["'][ \t]*,[ \t]*["'])(?:(bearer|basic|token|bot|digest|api-?key|negotiate|ntlm|hmac|aws4-hmac-sha256)[ \t]+)?`))
+// What an authorization can be besides a login.
+var granted = regexp.MustCompile(`(?i)^(?:granted|denied|allowed|pending|enabled|disabled|active|inactive|failed|success(?:ful)?|basic|bearer)$`)
+
+var headerName = linearly(regexp.MustCompile(`(?i)(?:\b|_)(?:authorization|(?:set-)?cookie)\b(?:["'\\]{0,4}[ \t]*[:=][ \t]*["'\\]{0,4}|["'][ \t]*,[ \t]*["'])(?:(bearer|basic|token|bot|digest|api-?key|negotiate|ntlm|hmac|aws4-hmac-sha256)[ \t]+)?`))
+
+// lowerCase makes letters the same that are for (?i). strings.ToLower alone
+// leaves the long s and a few old Cyrillic letters as they are.
+func lowerCase(s string) string {
+	s = strings.ToLower(s)
+	if !strings.ContainsFunc(s, func(r rune) bool { return lowerRune(r) != r }) {
+		return s
+	}
+	return strings.Map(lowerRune, s)
+}
+
+func lowerRune(r rune) rune {
+	if r < 0x80 && !isUpper(r) || r >= 0x2e80 && r < 0xa640 {
+		return r
+	}
+	return unicode.ToLower(unicode.ToUpper(r))
+}
 
 // headerSpans finds the value of HTTP headers that carry a login.
 func headerSpans(text, lower string) []span {
@@ -405,6 +436,18 @@ func headerSpans(text, lower string) []span {
 		if m[1] < taken {
 			continue
 		}
+		limit := 0 // where the string of JSON ends that has the value
+		if quote := m[1] - 1; m[2] < 0 && strings.IndexByte("\"'", text[quote]) >= 0 || m[2] >= 0 && strings.IndexByte("\"'", text[m[2]-1]) >= 0 {
+			if m[2] >= 0 {
+				quote = m[2] - 1
+			}
+			for text[quote-1] == '\\' {
+				quote--
+			}
+			if s, _, ok := jsonString(text, quote); ok && atStringEnd(text, s.end) {
+				limit = s.end
+			}
+		}
 		v, closed := span{m[1], e.wordEnd(m[1])}, &e.wordClosed
 		scheme := ""
 		if m[2] >= 0 {
@@ -415,12 +458,17 @@ func headerSpans(text, lower string) []span {
 			v.end, closed = e.lineEnd(v.start), &e.lineClosed
 		}
 		// Keep what closes a quoted header.
-		v.end = max(v.start, e.withoutClosing(closed, v.end))
+		if limit > v.start && limit < v.end {
+			v.end = limit
+		} else {
+			v.end = max(v.start, e.withoutClosing(closed, v.end))
+		}
 		got := head(text[v.start:v.end])
 		switch {
 		case !literal(got),
 			cookie && !strings.Contains(got, "="),
-			!cookie && scheme == "" && !random(got, 16):
+			limit == 0 && !cookie && scheme == "" && !random(got, 16),
+			limit > 0 && !cookie && scheme == "" && (notValues.MatchString(got) || granted.MatchString(got)): // in JSON, the name is enough
 			continue
 		}
 		taken = v.end
@@ -448,12 +496,6 @@ var credentialName = linearly(labelPattern(`(?i)(?:` +
 const told = `\b(?:is|was|are|to|es|est|ist|lautet|adalah|ialah|la)\b(?:[ \t]+(?:now|still)\b)?|l\x{e0}|é|это|هو|هي|[ \t]-[ \t]|->|是|为|為|改成|改为|改為|设为|設為|设置为|は|が|는|은`
 
 var dayAtStart = regexp.MustCompile(`^\d{4}[-/.]\d{1,2}[-/.]\d{1,2}(?:[^\x21-\x7e]|$)`)
-
-// nameParts has a part of every name above.
-var nameParts = append(orPlainAll("pass", "pwd", "pw", "seed", "mnemonic", "recovery", "key", "token", "secret", "hash", "ak", "sk", "d'api",
-	"密", "口令", "助", "私", "令牌", "пароль", "contraseña", "senha", "パスワード", "비밀번호",
-	"kennwort", "패스워드", "sandi", "khẩu", "şifre", "parola", "كلم", "السري", "schlüssel", "ключ", "токен", "キー", "トークン", "鍵", "키", "토큰", "anahtar", "belirtec", "jeton",
-	"clave", "llave", "chave", "clé priv", "clé secr", "clé api", "clés api", "clé d", "clés d", "kunci", "khóa", "khoá", "mã api", "mã truy", "mã thông báo", "مفتاح", "وصول", "金鑰", "權杖"), "clé")
 
 // Names that contain one of the words above but hold something else.
 var (
@@ -564,15 +606,27 @@ func namedSpans(text string, kinds Kinds) []span {
 			identifier = false
 		}
 		// In a URL the value ends with its parameter.
-		if start > 0 && (text[start-1] == '?' || text[start-1] == '&') {
+		inURL, inString := start > 0 && (text[start-1] == '?' || text[start-1] == '&'), false // of JSON
+		if inURL {
 			v.end = min(v.end, e.parameterEnd(v.start))
+		}
+		if inURL || !quotes && !quoted && m[16] >= 0 {
+			if end := jsonEnd(text, span{v.start, min(v.end, v.start+512)}); end >= 0 {
+				v.end, inString = end, true
+			}
+		}
+		if !quotes && !inURL && !inString && m[16] >= 0 {
+			v.end = e.bareEnd(v, quoted, start > 0 && strings.IndexByte("{,", text[start-1]) >= 0)
 		}
 		if kind == seedPhrase && !quotes && m[16] >= 0 && identifier {
 			v.end = e.lineEnd(v.start)
 		}
 		got := text[v.start:v.end]
 		core := strings.TrimRight(strings.Trim(head(got), `"'`+"`"+`\`), ".,;:!?)}]\"'`\\")
-		if !literal(got) || core == "" || notValues.MatchString(core) {
+		if !literal(got) || core == "" || got == "{}" && !quotes || notValues.MatchString(core) && (!inURL || len(got) == len(core)) {
+			continue
+		}
+		if !quotes && !inURL && !inString && m[16] >= 0 && !shouting && isVariable(name, got, e.blankBehind(v.end)) {
 			continue
 		}
 		line := head(text[v.start:e.lineEnd(v.start)])
@@ -587,7 +641,11 @@ func namedSpans(text string, kinds Kinds) []span {
 			if quoted {
 				n = 8
 			}
-			ok = random(core, n) && !address.MatchString(core)
+			if inString { // the name is enough, unless it is a coin: token=USDT
+				ok = len(core) >= 4 && !ticker.MatchString(core) && !sureAddress.MatchString(core)
+			} else {
+				ok = random(core, n) && !address.MatchString(core) || quoted && !quotes && fourDigits.MatchString(core)
+			}
 		case kind == seedPhrase:
 			ok = m[16] >= 0 && (identifier || quotes) // sentences: see contextSpans
 		case separate:
@@ -599,10 +657,10 @@ func namedSpans(text string, kinds Kinds) []span {
 		case identifier:
 			ok = !(quotes && strings.Contains(core, " ") && !strings.ContainsFunc(core, isDigit)) // a label
 		case kind == password:
-			ok = passwordLike(core) || e.blankBehind(v.end) && len(core) >= 4 && core[0] < utf8.RuneSelf ||
+			ok = passwordLike(core) || (inString || e.blankBehind(v.end)) && len(core) >= 4 && core[0] < utf8.RuneSelf ||
 				len(core) >= 4 && strings.ContainsFunc(core, isLetter) && strings.ContainsAny(core, notInWords)
 		default:
-			ok = random(core, 6)
+			ok = random(core, 6) || inString && secretLike(core)
 		}
 		if ok {
 			taken = v.end
@@ -610,6 +668,49 @@ func namedSpans(text string, kinds Kinds) []span {
 		}
 	}
 	return found
+}
+
+// bareEnd is where a value without quotes ends in JSON: a number, true, false or
+// an object. Without quotes, a name must be a field: {secret:false,lang:"en"}.
+func (e *ends) bareEnd(v span, quoted, inObject bool) int {
+	text := e.text
+	got := head(text[v.start:v.end])
+	if m := bareValue.FindStringSubmatchIndex(got); m != nil && (quoted || m[2] >= 0 && inObject) {
+		return v.start + max(m[3], m[5])
+	}
+	if quoted && strings.HasPrefix(got, "{") {
+		end := objectEnd(text, v.start, objectSize)
+		if end == 0 { // cut off, or long
+			line, _, _ := strings.Cut(text[v.start:min(len(text), v.start+objectSize)], "\n")
+			end = max(v.end, v.start+len(strings.ToValidUTF8(line, "")))
+		}
+		if end > 0 && (end <= v.end || e.valueInside(v.start, end)) {
+			return end
+		}
+	}
+	return v.end
+}
+
+// valueInside is the field of an object that has the secret itself. Others, such
+// as a schema, stay from the first space on.
+var valueInside = regexp.MustCompile(`(?i)["'](?:value|raw|plain(?:text)?|text|secret|content|current|new|old|default|data)\\{0,3}["']\s*:\s*(?:\\{0,3}["']|\d)`)
+
+var (
+	variableName = regexp.MustCompile(`^(?:[a-z]+(?:[A-Z][a-z]+)+|[a-z]+(?:_[a-z]+)+)[,;)]*$`)
+	ofCredential = regexp.MustCompile(`(?:^|_)(?:password|passwd|passphrase|passcode|pwd|pass|secret|token|key)(?:_|$)`)
+	// Words that people don't put into a password, but programmers into a name.
+	ofProgram = regexp.MustCompile(`(?:^|_)(?:hash|hashed|digest|encrypted|encoded|input|field|value|param|parameter|arg|ref|column|schema|validator|placeholder)(?:_|$)`)
+)
+
+// isVariable reports code that hands on a variable: "password: passwordHash". A
+// name without such a word must end a line of code, since "password: myPassword"
+// may be one that somebody chose.
+func isVariable(name, v string, lineEnds bool) bool {
+	if name == "" || !isLower(rune(name[0])) || len(v) > 64 || !variableName.MatchString(v) {
+		return false
+	}
+	words := strings.ToLower(camelHump.ReplaceAllString(strings.TrimRight(v, ",;)"), "${1}_${2}"))
+	return ofCredential.MatchString(words) && (ofProgram.MatchString(words) || lineEnds && strings.ContainsAny(v[len(v)-1:], ",;"))
 }
 
 const notInWords = "0123456789!@#$%^&*+=~|"
@@ -660,14 +761,10 @@ func (e *ends) valueAt(i int) (v span, quoted bool) {
 			return span{i + 1, i + n}, false
 		}
 	}
-	open := i
-	if strings.HasPrefix(text[i:], `\`) { // quotes inside a JSON string
-		open++
-	}
-	if open < len(text) && strings.IndexByte("\"'`", text[open]) >= 0 {
-		end, closed := e.closing(open, open > i)
+	if open, escapes, ok := quoteAt(text, i); ok {
+		end, closed := e.closing(open, escapes)
 		if closed {
-			return span{open + 1, end}, true
+			return span{open + 1, end - escapes}, true
 		}
 		if end > open+1 {
 			return span{open + 1, end}, true // never closed: it may have spaces
@@ -682,14 +779,11 @@ type quoted struct {
 	closed bool
 }
 
-// closing returns where the string ends that opens at open, or the end of its
-// line if nothing closes it.
-func (e *ends) closing(open int, escaped bool) (end int, closed bool) {
+// closing returns where the quote is that ends the string which opens at open
+// behind so many backslashes, or the end of its line if nothing closes it.
+func (e *ends) closing(open, escapes int) (end int, closed bool) {
 	text := e.text
-	last := &e.strings[strings.IndexByte("\"'`", text[open])*2]
-	if escaped {
-		last = &e.strings[strings.IndexByte("\"'`", text[open])*2+1]
-	}
+	last := &e.strings[strings.IndexByte("\"'`", text[open])][escapes]
 	apostrophe := func(k int) bool { // it's, but don't read a long line for each name in it
 		return text[k] == '\'' && k-open < 256 && inWord(text, k)
 	}
@@ -698,17 +792,17 @@ func (e *ends) closing(open int, escaped bool) (end int, closed bool) {
 		return last.end, last.closed
 	}
 	*last = quoted{span{open, e.lineEnd(open)}, false}
+	n := 0 // the backslashes in front of k
 	for k := open + 1; k < last.end; k++ {
 		switch {
+		case text[k] == '\\':
+			n++
+			continue
 		case apostrophe(k):
-		case text[k] == text[open]:
+		case text[k] == text[open] && closes(n, escapes):
 			last.end, last.closed = k, true
-		case text[k] != '\\' || k+1 == last.end:
-		case escaped && text[k+1] == text[open]: // the closing quote is escaped, too
-			last.end, last.closed = k, true
-		default:
-			k++
 		}
+		n = 0
 	}
 	return last.end, last.closed
 }
@@ -729,10 +823,12 @@ type ends struct {
 	text                   string
 	word, line             span
 	parameter, blank       span
-	wordClosed, lineClosed span      // the quotes and brackets at the end of a word and a line
-	signs                  span      // the word of passwordLike
-	lastURL, lastSign      int       // where the last :// and the last sign are in it
-	strings                [6]quoted // for each kind of quote, and for the escaped ones
+	wordClosed, lineClosed span         // the quotes and brackets at the end of a word and a line
+	signs                  span         // the word of passwordLike
+	lastURL, lastSign      int          // where the last :// and the last sign are in it
+	strings                [3][4]quoted // for each kind of quote, and how many backslashes are in front
+	insideFrom             int
+	inside                 span // the first valueInside behind insideFrom
 }
 
 func (e *ends) wordEnd(i int) int {
@@ -764,6 +860,18 @@ func (e *ends) withoutClosing(last *span, end int) int {
 		*last = span{i, end}
 	}
 	return last.start
+}
+
+// valueInside reports a match of the expression between i and end. One that
+// starts later ends later, too, so the first one is enough.
+func (e *ends) valueInside(i, end int) bool {
+	if e.inside.end == 0 || i < e.insideFrom || i > e.inside.start {
+		e.insideFrom, e.inside = i, span{len(e.text), len(e.text) + 1} // none
+		if m := valueInside.FindStringIndex(e.text[i:]); m != nil {
+			e.inside = span{i + m[0], i + m[1]}
+		}
+	}
+	return e.inside.end <= end
 }
 
 // passwordLike is passwordLike(text[v.start:v.end]) for many v with the same end.
@@ -815,10 +923,6 @@ var fillers = map[string]bool{
 	"que": true, "los": true, "las": true, "por": true, "con": true, "para": true, "del": true, "como": true, "más": true, "les": true, "des": true, "une": true, "est": true, "pour": true, "dans": true, "qui": true, "pas": true, "avec": true, "não": true, "uma": true, "com": true, "der": true, "die": true, "das": true, "und": true, "ist": true, "nicht": true, "per": true, "che": true, "non": true, "della": true,
 }
 
-// seedParts has a part of every name in aboutSeeds.
-var seedParts = orPlainAll("seed", "mnemonic", "phrase", "recovery", "助", "恢复", "恢復", "復原", "种子", "種子", "мнемон", "сид", "фраз", "frase", "frasa", "palabras", "palavras", "wörter",
-	"フレーズ", "ニーモニック", "구문", "문구", "니모닉", "kurtarma", "gizli", "tohum", "cụm từ", "عبار", "كلمات")
-
 // contextSpans finds wallet keys and seed phrases that are secret only because
 // of the words around them.
 func contextSpans(text, lower string, run int) []span {
@@ -832,7 +936,7 @@ func contextSpans(text, lower string, run int) []span {
 			}
 		}
 	}
-	if containsAny(lower, seedParts) && aboutSeeds.MatchString(text) {
+	if aboutSeeds.MatchString(text) {
 		for _, w := range wordList.FindAllStringIndex(text, -1) {
 			// Prose has words that no seed phrase can contain. They end a phrase.
 			run, n := span{w[0], w[0]}, 0

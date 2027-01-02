@@ -157,18 +157,6 @@ func TestKeysOfAnAPIAreNoWallets(t *testing.T) {
 	}
 }
 
-// Ordinary words must not start the expressions for names: they are slow.
-func TestOrdinaryWordsAnnounceNothing(t *testing.T) {
-	text := strings.ToLower("Hi team, the invoice for March is attached. Payment is due on the 15th. Please share this article with Maria, my manager, and the market team in London. The charge for the large room is 1,500 and the clerk made a small remark. Bonjour, le mari de Camille a fermé la boucle. Das Formular kommt am Montag. Hola, mañana comemos. 你好，合同我看过了，没问题，明天可以签。")
-	for name, literals := range map[string][]string{"nameParts": nameParts, "seedParts": seedParts, "pinLiterals": pinLiterals, "backupLiterals": backupLiterals, "cvvLiterals": cvvLiterals, "oneTimeLiterals": oneTimeLiterals, "setupLiterals": setupLiterals, "accountWords": accountWords, "idWords": idWords} {
-		for _, l := range literals {
-			if strings.Contains(text, l) {
-				t.Errorf("%s has %q, which is part of %q", name, l, text[max(0, strings.Index(text, l)-5):][:len(l)+10])
-			}
-		}
-	}
-}
-
 // A label only counts for its own value, not for one further on in the line.
 func TestTwoKeysInOneLine(t *testing.T) {
 	const v, s, g = "Q7seT55z9mg8CNkV", "QR2VTH3WX5AZVK6L", "QR2V TH3W X5AZ VK6L"
