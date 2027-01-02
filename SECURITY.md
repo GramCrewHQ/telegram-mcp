@@ -36,6 +36,8 @@ This lowers the risk, but a model can still be fooled. The rules look for known 
 
 There are six kinds of secrets, each with [its own switch](README.md#filters), all on by default. What looks like two kinds is hidden as long as one of them is on. "Alone" means that it is recognized without words around it. The others need a label in the same message. Labels work in the 14 languages of GramCrew: English, Chinese (simplified and traditional), Arabic, French, German, Indonesian, Japanese, Korean, Portuguese, Russian, Spanish, Turkish and Vietnamese. Accents can be missing ("contrasena", "mat khau"), apostrophes can be straight or curly, and digits can be Arabic.
 
+In JSON without spaces, the fields behind one such as `"user"` or `"login"` count as labels too, even with a short name such as `"p"` or `"auth"`, and so do the names in a list such as `"accounts":{"bob":"..."}`. The name of a field decides which switch it belongs to.
+
 | Kind | Alone | With a label |
 |---|---|---|
 | `keys` | API keys and tokens with a known format, private key blocks (PEM, OpenSSH, PGP, PuTTY), logins in URLs and HTTP headers, Azure connection strings, session strings of Telethon, Pyrogram and GramJS | Other keys and tokens: `API_KEY=`, "token:". Session strings in an unknown layout: "string session" |
@@ -50,6 +52,8 @@ Not hidden:
 - Random text without a known format and a label, seed phrases in another language than English, and seed words that are misspelled or cut short, unless a label helps.
 - Labels in other languages than these 14, in Latin letters for Arabic or Russian ("parol"), with a typo, or with two spaces in between.
 - A name and a password without an email address or a label, such as `bob:Tulip4821` or two lines with only the values. Passwords of letters only behind an email address.
+- In JSON, a field such as `"p"`, `"auth"` or `"key"` in front of the user. With spaces or line breaks also one behind the user, and passwords in a list of accounts. `"password"`, `"pin"` and `"token"` are recognized everywhere.
+- A password that looks like a variable in code, behind a label that starts with a small letter: `password: passwordHash`, or `password: myPassword,` with a comma or semicolon behind it.
 - A setup key for two-step verification in small letters without digits that could be words, if the label only says "setup key" or "security key". A link that signs in whose random part is short and has letters only is missed now and then.
 - "Code: 482193" alone, because postcodes, promo codes and order codes look the same. One-time codes with letters. Invite links of Telegram groups.
 - A card number in one piece right after a word such as "order" or "tracking", or with a typo in it. An expiry date or a CVV far away from its card and without a label.
@@ -59,9 +63,9 @@ Not hidden:
 
 Meant to stay readable: public addresses and keys, transaction hashes, commits, names, dates and amounts, order, invoice, tracking and phone numbers, tax numbers of companies, and bank codes (SWIFT/BIC).
 
-**Harmless text is hidden, too.** A raw private key and a transaction hash are both 64 hexadecimal digits. They stay if a word next to them or the line above says what they are ("tx", "hash", "commit", "sha256", "block", "signature", "public key", "address"), if they are part of a URL or of a path such as `tx/` or `blobs/`, or if a file name stands next to them, as in a list of checksums. One heading is enough for a list without text in between. Without any of that they are hidden: a transaction hash that someone sends with nothing but "paid", two hashes without a heading, a container ID or a test vector. Commits of 40 digits are not affected. Also, about one in ten long numbers that begin like a card number passes the check digit by chance. In code and data, the value of a field such as `password` is hidden even if it is no password: a whole object, or a variable as in `password: myPassword`. Only names that say what they are, such as `passwordHash`, stay.
+**Harmless text is hidden, too.** A raw private key and a transaction hash are both 64 hexadecimal digits. They stay if a word next to them or the line above says what they are ("tx", "hash", "commit", "sha256", "block", "signature", "public key", "address"), if they are part of a URL or of a path such as `tx/` or `blobs/`, or if a file name stands next to them, as in a list of checksums. One heading is enough for a list without text in between. Without any of that they are hidden: a transaction hash that someone sends with nothing but "paid", two hashes without a heading, a container ID or a test vector. Commits of 40 digits are not affected. Also, about one in ten long numbers that begin like a card number passes the check digit by chance. In code and data, the value of a field such as `password` is hidden even if it is no password: an object, or a variable as in `password: myPassword` without a comma or semicolon behind it.
 
-The rules are in [`core/safety`](core/safety): `secrets.go`, `wallet.go`, `logins.go`, `codes.go`, `ids.go`, and `labels.go` with the labels in other languages.
+The rules are in [`core/safety`](core/safety): `secrets.go`, `wallet.go`, `logins.go`, `codes.go`, `ids.go`, `json.go` for values and fields in JSON, and `labels.go` with the labels in other languages.
 
 **Files.** Message lists contain the kind, name, type, size and length of an attachment, never the file. `read_attachment` downloads one file of one message in a connected chat:
 

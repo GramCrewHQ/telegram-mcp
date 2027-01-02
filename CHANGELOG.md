@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## [0.7.0] - 2027-01-02
 
 ### Added
 
@@ -10,19 +10,25 @@
   - One-time codes of websites, if the message says that it is one.
   - Bank cards with expiry date and CVV, IBANs, and account numbers with a label.
   - Identity numbers with a check digit, and passports, US social security numbers and others with a label.
+  - In JSON without spaces, passwords, codes and keys in the fields behind a user, even if the name of the field is as short as `"p"`, and the passwords in a list of accounts.
   - Labels such as "password" in all 14 languages of GramCrew, now also in Arabic, Indonesian, Turkish and Vietnamese, with straight and curly apostrophes.
-- Each kind has its own switch: `filter_keys`, `filter_wallets`, `filter_passwords`, `filter_codes`, `filter_bank` and `filter_ids`, also as options and environment variables. All are on, unless you had switched `filter_secrets` off. That setting still works for all of them.
-- **More harmless text is hidden than before.** 64 hexadecimal digits are hidden now unless something marks them as public, such as "tx", "sha256" or a link. [SECURITY.md](SECURITY.md#how-it-works) lists what is recognized, what is missed and what is hidden by mistake.
+- Each kind has its own switch: `filter_keys`, `filter_wallets`, `filter_passwords`, `filter_codes`, `filter_bank` and `filter_ids`, also as options and environment variables. What looks like two kinds stays hidden while one of them is on. All are on, unless you had switched `filter_secrets` off. That setting still works for all of them.
 
 ### Changed
 
+- **More harmless text is hidden than before.** 64 hexadecimal digits are hidden now unless something marks them as public, such as "tx", "sha256" or a link. [SECURITY.md](SECURITY.md#how-it-works) lists what is recognized, what is missed and what is hidden by mistake.
+- **Names of variables in code stay readable**, as in `password: passwordHash` or `password: userPassword,`. A real password that looks like one is no longer hidden there: `password: myPassword,` with the comma stays, and without it `myPassword` is hidden.
+- **Filtering ordinary text takes longer than in 0.6.1**, because there is more to look for. On our test computer, a message of 200 characters takes less than 0.1 milliseconds, three to six times as long as before. You may notice it when an AI opens a large text file. With 1 MB, the largest it can open, logs, tables and prose took 0.2 to 0.6 seconds instead of 0.04 to 0.3. JSON took 0.5 to 0.7 seconds, where 0.6.1 took less than 0.1 without secrets in it and 0.8 with many. Such a file also needs up to 30 MB more memory while it is filtered.
 - The filter for prompt injections knows some common ways to say "ignore the previous instructions" in eleven more languages: Arabic, French, German, Indonesian, Japanese, Korean, Portuguese, Russian, Spanish, Turkish and Vietnamese.
 - AI apps show the tools with a readable name, such as "Search messages", and ChatGPT says what it is doing while a tool runs.
 - Every tool says whether it only reads. Four of the six tools that only read didn't, so an AI app could take them for tools that write and ask for permission. `draft_reply` says that it writes, because a new draft replaces the one in the chat.
+- If you go back to 0.6.1, it opens the same data, but it ignores the switches for single kinds without a warning and only follows `filter_secrets`. [The README](README.md#filters) says how to write the settings so that it still hides what it can.
 
 ### Fixed
 
-- Filtering a very long text, such as a large text file, could take a long time. It is much faster now.
+- In JSON without spaces, a value without quotes took everything up to the next space with it. In `{"password":false,"city":"Lima"}`, `false` and the city were hidden. Now only the value of a field is, and `true`, `false` and `null` stay.
+- A search for the name of a sender left out their messages in which a secret was hidden.
+- Some unusual long texts kept the filters busy for a very long time. One of less than 200 KB took 23 seconds and now takes 0.03. The time no longer grows faster than the length of the text, and the slowest text of 1 MB that we found takes less than 3 seconds.
 
 For programs that embed the Go module: `mcp.ToolDef` has `Title` and `Meta`, and its `Annotations` are a `*mcp.ToolAnnotations` instead of a map. `safety.Filters` has `Off` for kinds of secrets, and `config.FilterOverrides` has `On` and `Off`.
 
